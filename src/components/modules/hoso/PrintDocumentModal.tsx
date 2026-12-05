@@ -182,10 +182,10 @@ export function PrintDocumentModal({
           ) : (
             <div className="space-y-4">
               <p className="text-xs">
-                Qua kiểm tra danh mục giấy tờ bắt buộc theo quy chế tuyển sinh quân sự, Ban Thư ký
-                đề nghị <strong>{donViTen}</strong> thông báo thí sinh hoàn thiện và gửi bổ sung
-                các giấy tờ còn thiếu trong thời hạn <strong>05 ngày làm việc</strong> kể từ ngày
-                ký phiếu:
+                Qua kiểm tra danh mục giấy tờ bắt buộc theo quy chế tuyển sinh quân sự (CN2.4), Ban
+                Thư ký đề nghị <strong>{donViTen}</strong> thông báo thí sinh hoàn thiện và gửi bổ
+                sung các giấy tờ còn thiếu đúng <strong>Hạn bổ sung (HanBoSung)</strong> ghi tại
+                bảng dưới đây:
               </p>
 
               <table className="w-full text-xs border-collapse border border-[#9AA8A0]">
@@ -197,6 +197,9 @@ export function PrintDocumentModal({
                     <th className="border border-[#9AA8A0] py-2 px-2 text-left">Ngành</th>
                     <th className="border border-[#9AA8A0] py-2 px-2 text-left">
                       Danh mục giấy tờ / nội dung cần bổ sung
+                    </th>
+                    <th className="border border-[#9AA8A0] py-2 px-2 text-center w-28">
+                      Hạn bổ sung
                     </th>
                   </tr>
                 </thead>
@@ -224,8 +227,13 @@ export function PrintDocumentModal({
                             ))}
                           </ul>
                         ) : (
-                          <span>{row.LyDo || 'Bổ sung giấy tờ xác nhận theo thông báo của Tổ tiếp nhận'}</span>
+                          <span>
+                            {row.LyDo || 'Bổ sung giấy tờ xác nhận theo thông báo của Tổ tiếp nhận'}
+                          </span>
                         )}
+                      </td>
+                      <td className="border border-[#9AA8A0] py-1.5 px-2 text-center font-mono font-semibold text-[#9A3412]">
+                        {row.HanBoSung || 'Trong 05 ngày'}
                       </td>
                     </tr>
                   ))}

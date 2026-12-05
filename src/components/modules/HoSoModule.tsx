@@ -1,29 +1,48 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { ClipboardCheck, FileInput } from 'lucide-react';
 import type { ReceivedApplicationSummary } from '../../hooks/useAdmissionStore';
-import type { DatabaseState, TrangThaiHoSo } from '../../types/schema';
+import type { DatabaseState, NGUOIDUNG, TrangThaiHoSo } from '../../types/schema';
 import type { IntakeCandidateDraft } from '../../utils/intakeValidation';
-import type { RolePermissions } from '../../utils/rbac';
+import type {
+  RunIsrVerificationError,
+  RunIsrVerificationOptions,
+  RunIsrVerificationResult,
+} from '../../utils/isrEngine';
+import { type RolePermissions, filterHosoByRoleScope } from '../../utils/rbac';
 import { TheoDoiHoSoView } from './hoso/TheoDoiHoSoView';
 import { TiepNhanHoSoView } from './hoso/TiepNhanHoSoView';
 
 interface HoSoModuleProps {
   db: DatabaseState;
   permissions: RolePermissions;
-  officerName: string;
+  currentUser: NGUOIDUNG;
+  systemDate: string;
   onReceiveSingle: (
     draft: IntakeCandidateDraft
-  ) => { ok: boolean; error?: string; received?: ReceivedApplicationSummary };
+  ) => Promise<{ ok: boolean; error?: string; received?: ReceivedApplicationSummary }>;
   onReceiveBatch: (
     drafts: IntakeCandidateDraft[],
-    batchFileName: string
-  ) => ReceivedApplicationSummary[];
+    batchFileName: string,
+    declaredDispatchCount?: number
+  ) => Promise<ReceivedApplicationSummary[]>;
   onUpdateStatus: (
     maHS: string,
     nextStatus: TrangThaiHoSo,
     ghiChu: string,
     updatedScore?: number
-  ) => boolean;
+  ) => Promise<boolean>;
+  onCancelApplication: (
+    maHS: string,
+    lyDo: string
+  ) => Promise<{ ok: true } | { ok: false; error: string }>;
+  onResolveYeuCau: (
+    maYC: string,
+    decision: 'DA_DUYET' | 'TU_CHOI'
+  ) => Promise<{ ok: true } | { ok: false; error: string }>;
+  onVerifyIsrApplication: (
+    maHS: string,
+    options?: RunIsrVerificationOptions
+  ) => Promise<RunIsrVerificationResult | RunIsrVerificationError>;
 }
 
 type HoSoSubScreen = 'TIEP_NHAN' | 'THEO_DOI';
@@ -31,15 +50,24 @@ type HoSoSubScreen = 'TIEP_NHAN' | 'THEO_DOI';
 export function HoSoModule({
   db,
   permissions,
-  officerName,
+  currentUser,
+  systemDate,
   onReceiveSingle,
   onReceiveBatch,
   onUpdateStatus,
+  onCancelApplication,
+  onResolveYeuCau,
+  onVerifyIsrApplication,
 }: HoSoModuleProps) {
   const [subScreen, setSubScreen] = useState<HoSoSubScreen>(
     permissions.canReceiveApplication ? 'TIEP_NHAN' : 'THEO_DOI'
   );
   const [focusMaHS, setFocusMaHS] = useState<string | null>(null);
+
+  const scopedCount = useMemo(
+    () => filterHosoByRoleScope(db.HOSO, currentUser.MaNhom).length,
+    [db.HOSO, currentUser.MaNhom]
+  );
 
   return (
     <div className="space-y-5">
@@ -47,10 +75,15 @@ export function HoSoModule({
       <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
         <div>
           <h2 className="text-xl font-bold text-[#111C17]">
-            Hồ sơ Sơ tuyển — Tiếp nhận & Theo dõi Vòng đời
+            Hồ sơ Sơ tuyển — Tiếp nhận &amp; Theo dõi{' '}
+            <span className="font-mono text-sm font-semibold text-[#1B3B2B]">
+              [CN2.1–CN2.4]
+            </span>
           </h2>
           <p className="text-sm text-[#4F5F56] mt-0.5">
-            Hai phân hệ nghiệp vụ: tiếp nhận đơn lẻ / theo lô ký số tự động kiểm tra quy tắc và theo dõi dòng thời gian xử lý <span className="font-mono text-xs">THEODOI_HS</span>.
+            Tiếp nhận đơn lẻ/theo lô sinh mã <span className="font-mono text-xs">HS26-0001</span>{' '}
+            và kiểm tra đủ 8 cột bảng quyết định (CN2.1/2.2); theo dõi vòng đời, nhắc hạn bổ sung
+            &amp; tra cứu mã QR (CN2.3/2.4).
           </p>
         </div>
 
@@ -71,7 +104,7 @@ export function HoSoModule({
             }`}
           >
             <FileInput className="w-3.5 h-3.5" />
-            <span>Tiếp nhận hồ sơ sơ tuyển</span>
+            <span>Tiếp nhận &amp; Kiểm tra [CN2.1 · CN2.2]</span>
           </button>
           <button
             role="tab"
@@ -85,7 +118,7 @@ export function HoSoModule({
             }`}
           >
             <ClipboardCheck className="w-3.5 h-3.5" />
-            <span>Theo dõi hồ sơ ({db.HOSO.length})</span>
+            <span>Theo dõi &amp; Bổ sung [CN2.3 · CN2.4] ({scopedCount})</span>
           </button>
         </div>
       </div>
@@ -93,7 +126,8 @@ export function HoSoModule({
       {subScreen === 'TIEP_NHAN' ? (
         <TiepNhanHoSoView
           db={db}
-          officerName={officerName}
+          officerName={currentUser.HoTen}
+          systemDate={systemDate}
           canReceive={permissions.canReceiveApplication}
           onReceiveSingle={onReceiveSingle}
           onReceiveBatch={onReceiveBatch}
@@ -106,9 +140,13 @@ export function HoSoModule({
         <TheoDoiHoSoView
           db={db}
           permissions={permissions}
-          officerName={officerName}
+          currentUser={currentUser}
+          systemDate={systemDate}
           initialSelectedMaHS={focusMaHS}
           onUpdateStatus={onUpdateStatus}
+          onCancelApplication={onCancelApplication}
+          onResolveYeuCau={onResolveYeuCau}
+          onVerifyIsrApplication={onVerifyIsrApplication}
         />
       )}
     </div>

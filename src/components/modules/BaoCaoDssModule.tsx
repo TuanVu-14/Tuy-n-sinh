@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   BarChart3,
@@ -6,24 +6,65 @@ import {
   Clock,
   Compass,
   Download,
+  FileSpreadsheet,
+  FlaskConical,
+  Maximize2,
+  Printer,
+  Radar,
+  Radio,
+  RotateCcw,
   ShieldAlert,
   Target,
   Users,
 } from 'lucide-react';
-import type { DatabaseState } from '../../types/schema';
+import type { DatabaseState, NGUOIDUNG, SecurityAlertItem } from '../../types/schema';
+import type { RolePermissions } from '../../utils/rbac';
+import type {
+  RunIsrVerificationError,
+  RunIsrVerificationOptions,
+  RunIsrVerificationResult,
+} from '../../utils/isrEngine';
 import {
-  DSS2_CHO_BO_SUNG_LIMIT_DAYS,
-  DSS2_DA_NHAN_LIMIT_DAYS,
-  DSS3_MIN_SOURCE_RATIO,
+  compute3YearMovingAverageP,
   computeDssCommandCenter,
   type DssAlertLevel,
 } from '../../utils/dssEngine';
+import { MilitaryPrintTemplatesModal } from '../print/MilitaryPrintTemplatesModal';
+import { BaoCaoMauCn52Panel } from './baocao/BaoCaoMauCn52Panel';
+import { CommandAutomationSandbox } from './baocao/CommandAutomationSandbox';
+import { IsrModulePanel } from './baocao/IsrModulePanel';
+import { WallboardOverlay } from './baocao/WallboardOverlay';
 
 interface BaoCaoDssModuleProps {
   db: DatabaseState;
+  systemDate: string;
+  currentUser: NGUOIDUNG;
+  permissions: RolePermissions;
+  runtimeAlerts?: SecurityAlertItem[];
+  onAggregateIsrTongHop: (
+    maDot: string
+  ) => Promise<{ ok: true; count: number } | { ok: false; error: string }>;
+  onUpdateIsrQuyTac: (
+    maQT: string,
+    patch: { Nguong?: number; BatTat?: boolean }
+  ) => Promise<boolean>;
+  onScanIsrAlerts: (
+    maDot: string
+  ) => Promise<
+    | { ok: true; newCount: number; skippedDuplicates: number; scannedRulesCount: number }
+    | { ok: false; error: string }
+  >;
+  onUpdateIsrCanhBaoStatus: (
+    maCB: string,
+    nextStatus: 'DANG_XU_LY' | 'DA_XU_LY'
+  ) => Promise<boolean>;
+  onVerifyIsrApplication: (
+    maHS: string,
+    options?: RunIsrVerificationOptions
+  ) => Promise<RunIsrVerificationResult | RunIsrVerificationError>;
 }
 
-type SectionFilter = 'ALL' | 'DSS1' | 'DSS2_3' | 'DSS5_6';
+type SectionFilter = 'ALL' | 'DSS1' | 'DSS2_3' | 'DSS5_6' | 'CN52' | 'ISR' | 'SANDBOX';
 
 function alertLevelStyles(level: DssAlertLevel): {
   text: string;
@@ -64,12 +105,50 @@ function formatDeviation(percent: number): string {
   return `${sign}${percent.toFixed(1)}%`;
 }
 
-export function BaoCaoDssModule({ db }: BaoCaoDssModuleProps) {
+export function BaoCaoDssModule({
+  db,
+  systemDate,
+  currentUser,
+  permissions,
+  runtimeAlerts = [],
+  onAggregateIsrTongHop,
+  onUpdateIsrQuyTac,
+  onScanIsrAlerts,
+  onUpdateIsrCanhBaoStatus,
+  onVerifyIsrApplication,
+}: BaoCaoDssModuleProps) {
+  const initialSuggestedP = useMemo(
+    () => compute3YearMovingAverageP().overallMovingAvgP,
+    []
+  );
   const [selectedDot, setSelectedDot] = useState('DOT2026');
   const [dss1Mode, setDss1Mode] = useState<'REPORT_SAMPLE' | 'LIVE_DB'>('REPORT_SAMPLE');
-  const [attendanceRateP, setAttendanceRateP] = useState<number>(0.85);
-  const [referenceDate, setReferenceDate] = useState<string>('2026-05-02');
+  const [includeNearDeadlineDemo, setIncludeNearDeadlineDemo] = useState(false);
+  const [attendanceRateP, setAttendanceRateP] = useState<number>(initialSuggestedP);
+  const [referenceDate, setReferenceDate] = useState<string>(systemDate);
   const [sectionFilter, setSectionFilter] = useState<SectionFilter>('ALL');
+  const [wallboardOpen, setWallboardOpen] = useState(false);
+  const [printCenterOpen, setPrintCenterOpen] = useState(false);
+  const [dss6AutoRefresh, setDss6AutoRefresh] = useState(true);
+  const [liveClockStr, setLiveClockStr] = useState<string>(() => {
+    const d = new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  });
+
+  useEffect(() => {
+    setReferenceDate(systemDate);
+  }, [systemDate]);
+
+  useEffect(() => {
+    if (!dss6AutoRefresh) return;
+    const timer = window.setInterval(() => {
+      const d = new Date();
+      const pad = (n: number) => String(n).padStart(2, '0');
+      setLiveClockStr(`${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [dss6AutoRefresh]);
 
   const report = useMemo(
     () =>
@@ -77,14 +156,15 @@ export function BaoCaoDssModule({ db }: BaoCaoDssModuleProps) {
         dss1Mode,
         predictedAttendanceRate: attendanceRateP,
         referenceDate,
+        includeZeroReceiptNearDeadlineDemo: includeNearDeadlineDemo,
       }),
-    [db, selectedDot, dss1Mode, attendanceRateP, referenceDate]
+    [db, selectedDot, dss1Mode, attendanceRateP, referenceDate, includeNearDeadlineDemo]
   );
 
   const handleRateInputChange = (raw: string) => {
     const parsed = Number.parseFloat(raw);
     if (Number.isNaN(parsed)) return;
-    const clamped = Math.max(0.5, Math.min(1, Math.round(parsed * 100) / 100));
+    const clamped = Math.max(0.5, Math.min(1, Math.round(parsed * 1000) / 1000));
     setAttendanceRateP(clamped);
   };
 
@@ -154,6 +234,9 @@ export function BaoCaoDssModule({ db }: BaoCaoDssModuleProps) {
   const showDss1 = sectionFilter === 'ALL' || sectionFilter === 'DSS1';
   const showDss23 = sectionFilter === 'ALL' || sectionFilter === 'DSS2_3';
   const showDss56 = sectionFilter === 'ALL' || sectionFilter === 'DSS5_6';
+  const showCn52 = sectionFilter === 'CN52';
+  const showIsr = sectionFilter === 'ISR';
+  const showSandbox = sectionFilter === 'SANDBOX';
 
   return (
     <div className="space-y-6">
@@ -164,15 +247,18 @@ export function BaoCaoDssModule({ db }: BaoCaoDssModuleProps) {
             <Compass className="w-4 h-4" />
             <span>Hội đồng Tuyển sinh · Học viện Kỹ thuật Quân sự</span>
           </div>
-          <h2 className="text-xl font-bold text-[#111C17] mt-0.5">
-            Phòng chỉ huy điều hành & Hỗ trợ ra quyết định (DSS)
+          <h2 className="text-xl font-bold text-[#111C17] mt-0.5 flex flex-wrap items-center gap-2">
+            <span className="font-mono text-xs px-2 py-0.5 bg-[#1B3B2B] text-white rounded">
+              CN5.1–CN5.6
+            </span>
+            <span>Phòng chỉ huy điều hành, Hỗ trợ QĐ (DSS) &amp; Phân hệ ISR</span>
           </h2>
           <p className="text-sm text-[#4F5F56] mt-0.5">
-            Giám sát đối chiếu phân hệ Kế hoạch – Thực tế, cảnh báo tiến độ tiếp nhận, hồ sơ tồn đọng, nguồn tuyển và gọi dự bị nhập học.
+            Giám sát đối chiếu phân hệ Kế hoạch – Thực tế, cảnh báo tiến độ (kể cả ≤3 ngày sát hạn chưa nộp), MA-3 năm cho DSS5, Tường màn hình phòng chỉ huy và Sandbox Tự động hóa chỉ huy.
           </p>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           <select
             aria-label="Chọn đợt tuyển sinh DSS"
             value={selectedDot}
@@ -181,10 +267,28 @@ export function BaoCaoDssModule({ db }: BaoCaoDssModuleProps) {
           >
             {db.DOTTS.map((d) => (
               <option key={d.MaDot} value={d.MaDot}>
-                {d.MaDot} (Năm {d.Nam})
+                {d.MaDot} (Năm {d.NamTS})
               </option>
             ))}
           </select>
+
+          <button
+            type="button"
+            onClick={() => setPrintCenterOpen(true)}
+            className="h-9 px-3.5 text-xs font-semibold text-[#1B3B2B] bg-white hover:bg-[#EDF3EF] border border-[#B5CEC0] rounded flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+          >
+            <Printer className="w-3.5 h-3.5" />
+            <span>5 Mẫu in hành chính</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setWallboardOpen(true)}
+            className="h-9 px-3.5 text-xs font-semibold text-[#1B3B2B] bg-[#E8F2EC] hover:bg-[#D7E8DF] border border-[#B5CEC0] rounded flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+          >
+            <Maximize2 className="w-3.5 h-3.5" />
+            <span>Tường màn hình (Toàn màn hình)</span>
+          </button>
 
           <button
             type="button"
@@ -205,6 +309,9 @@ export function BaoCaoDssModule({ db }: BaoCaoDssModuleProps) {
             { id: 'DSS1', label: 'DSS1: Tiến độ tiếp nhận' },
             { id: 'DSS2_3', label: 'DSS2 & DSS3: Tồn đọng & Nguồn tuyển' },
             { id: 'DSS5_6', label: 'DSS5 & DSS6: Gọi dự bị & Nhập học' },
+            { id: 'CN52', label: 'Báo cáo mẫu [CN5.2] & Đối chiếu' },
+            { id: 'ISR', label: 'ISR (I · S · R) [CN5.4–5.6]' },
+            { id: 'SANDBOX', label: 'Tự động hóa chỉ huy (Sandbox)' },
           ] as const
         ).map((tab) => {
           const active = sectionFilter === tab.id;
@@ -213,19 +320,44 @@ export function BaoCaoDssModule({ db }: BaoCaoDssModuleProps) {
               key={tab.id}
               type="button"
               onClick={() => setSectionFilter(tab.id)}
-              className={`h-8 px-3 text-xs font-semibold rounded border transition-colors whitespace-nowrap cursor-pointer ${
+              className={`h-8 px-3 text-xs font-semibold rounded border transition-colors whitespace-nowrap cursor-pointer inline-flex items-center gap-1.5 ${
                 active
                   ? 'bg-[#1B3B2B] text-white border-[#1B3B2B]'
                   : 'bg-white text-[#35463C] border-[#D0D9D3] hover:bg-[#F1F5F2]'
               }`}
             >
-              {tab.label}
+              {tab.id === 'CN52' && <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" />}
+              {tab.id === 'ISR' && <Radar className="w-3.5 h-3.5 shrink-0" />}
+              {tab.id === 'SANDBOX' && <FlaskConical className="w-3.5 h-3.5 shrink-0" />}
+              <span>{tab.label}</span>
             </button>
           );
         })}
       </div>
 
+      {showCn52 && (
+        <BaoCaoMauCn52Panel db={db} maDot={selectedDot} systemDate={systemDate} />
+      )}
+
+      {showIsr && (
+        <IsrModulePanel
+          db={db}
+          selectedDot={selectedDot}
+          systemDate={systemDate}
+          currentUser={currentUser}
+          permissions={permissions}
+          onAggregateIsrTongHop={onAggregateIsrTongHop}
+          onUpdateIsrQuyTac={onUpdateIsrQuyTac}
+          onScanIsrAlerts={onScanIsrAlerts}
+          onUpdateIsrCanhBaoStatus={onUpdateIsrCanhBaoStatus}
+          onVerifyIsrApplication={onVerifyIsrApplication}
+        />
+      )}
+
+      {showSandbox && <CommandAutomationSandbox />}
+
       {/* TWO-SUBSYSTEM SPLIT: KẾ HOẠCH vs THỰC TẾ */}
+      {!showSandbox && !showCn52 && !showIsr && (
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         {/* SUBSYSTEM 1: KẾ HOẠCH (PLAN) */}
         <section className="bg-[#F4F7F5] border border-[#C6D4CC] rounded-md overflow-hidden">
@@ -264,7 +396,7 @@ export function BaoCaoDssModule({ db }: BaoCaoDssModuleProps) {
                 </span>
               </div>
               <div className="mt-1 text-[11px] text-[#5C6E64]">
-                Trên {db.NGANH.length} ngành · Ngưỡng nguồn ≥ {DSS3_MIN_SOURCE_RATIO.toFixed(1)}x
+                Trên {db.NGANH.length} ngành · Ngưỡng nguồn ≥ {report.thresholds.dss3MinSourceRatio.toFixed(1)}x (THAMSO)
               </div>
             </div>
 
@@ -277,19 +409,19 @@ export function BaoCaoDssModule({ db }: BaoCaoDssModuleProps) {
                 </span>
               </div>
               <div className="mt-1 text-[11px] font-mono text-[#5C6E64]">
-                ceil(Chỉ tiêu × (1 - p) × 1.2)
+                ceil(Chỉ tiêu × (1 - p) × {report.thresholds.dss5BufferFactor.toFixed(1)})
               </div>
             </div>
 
             <div className="bg-white border border-[#DCE5DF] rounded p-3.5">
-              <div className="text-xs text-[#55665C]">Quy chuẩn thời hạn xử lý</div>
+              <div className="text-xs text-[#55665C]">Quy chuẩn thời hạn xử lý (THAMSO)</div>
               <div className="mt-1 text-sm font-semibold text-[#111C17] leading-snug">
-                DA_NHAN ≤ {DSS2_DA_NHAN_LIMIT_DAYS} ngày
+                DA_NHAN ≤ {report.thresholds.daNhanLimitDays} ngày
                 <br />
-                CHO_BO_SUNG ≤ {DSS2_CHO_BO_SUNG_LIMIT_DAYS} ngày
+                CHO_BO_SUNG ≤ {report.thresholds.choBoSungLimitDays} ngày
               </div>
               <div className="mt-1 text-[11px] text-[#5C6E64]">
-                Cảnh báo Vàng ≤ -10% · Đỏ ≤ -25%
+                Cảnh báo Vàng ≤ {Math.round(report.thresholds.dss1WarningRatio * 100)}% · Đỏ ≤ {Math.round(report.thresholds.dss1CriticalRatio * 100)}%
               </div>
             </div>
           </div>
@@ -380,6 +512,7 @@ export function BaoCaoDssModule({ db }: BaoCaoDssModuleProps) {
           </div>
         </section>
       </div>
+      )}
 
       {/* SECTION 1: DSS1 – CẢNH BÁO TIẾN ĐỘ TIẾP NHẬN (KẾ HOẠCH VS THỰC TẾ) */}
       {showDss1 && (
@@ -398,33 +531,49 @@ export function BaoCaoDssModule({ db }: BaoCaoDssModuleProps) {
                 Công thức: <span className="font-mono font-semibold text-[#111C17]">Độ lệch = (Thực tế - Kế hoạch) / Kế hoạch</span> · Quy tắc màu:{' '}
                 <span className="text-[#15803D] font-semibold">Xanh (&gt; -10%)</span>,{' '}
                 <span className="text-[#B45309] font-semibold">Vàng (≤ -10%)</span>,{' '}
-                <span className="text-[#B91C1C] font-semibold">Đỏ (≤ -25%)</span>.
+                <span className="text-[#B91C1C] font-semibold">Đỏ (≤ -25% HOẶC còn ≤ 3 ngày đến hạn mà chưa nhận HS)</span>.
               </p>
             </div>
 
-            <div className="flex items-center gap-1.5 bg-[#F2F6F4] p-1 rounded border border-[#D8E1DC] self-start lg:self-auto">
+            <div className="flex flex-wrap items-center gap-2 self-start lg:self-auto">
               <button
                 type="button"
-                onClick={() => setDss1Mode('REPORT_SAMPLE')}
-                className={`h-7 px-2.5 text-xs font-semibold rounded-xs whitespace-nowrap cursor-pointer ${
-                  dss1Mode === 'REPORT_SAMPLE'
-                    ? 'bg-[#1B3B2B] text-white'
-                    : 'text-[#3C4D43] hover:bg-white'
+                onClick={() => setIncludeNearDeadlineDemo((v) => !v)}
+                className={`h-8 px-2.5 text-xs font-semibold rounded border cursor-pointer whitespace-nowrap ${
+                  includeNearDeadlineDemo
+                    ? 'bg-[#B91C1C] text-white border-[#991B1B]'
+                    : 'bg-[#FEF2F2] text-[#991B1B] border-[#FECACA] hover:bg-[#FEE2E2]'
                 }`}
               >
-                Số liệu báo cáo (240 KH / 206 TT)
+                {includeNearDeadlineDemo
+                  ? '✓ Đang mô phỏng ĐV sát hạn ≤3 ngày (0 HS)'
+                  : 'Mô phỏng ĐV sát hạn ≤3 ngày chưa nộp'}
               </button>
-              <button
-                type="button"
-                onClick={() => setDss1Mode('LIVE_DB')}
-                className={`h-7 px-2.5 text-xs font-semibold rounded-xs whitespace-nowrap cursor-pointer ${
-                  dss1Mode === 'LIVE_DB'
-                    ? 'bg-[#1B3B2B] text-white'
-                    : 'text-[#3C4D43] hover:bg-white'
-                }`}
-              >
-                Số liệu trực tiếp (HOSO)
-              </button>
+
+              <div className="flex items-center gap-1.5 bg-[#F2F6F4] p-1 rounded border border-[#D8E1DC]">
+                <button
+                  type="button"
+                  onClick={() => setDss1Mode('REPORT_SAMPLE')}
+                  className={`h-7 px-2.5 text-xs font-semibold rounded-xs whitespace-nowrap cursor-pointer ${
+                    dss1Mode === 'REPORT_SAMPLE'
+                      ? 'bg-[#1B3B2B] text-white'
+                      : 'text-[#3C4D43] hover:bg-white'
+                  }`}
+                >
+                  Số liệu báo cáo (240 KH / 206 TT)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDss1Mode('LIVE_DB')}
+                  className={`h-7 px-2.5 text-xs font-semibold rounded-xs whitespace-nowrap cursor-pointer ${
+                    dss1Mode === 'LIVE_DB'
+                      ? 'bg-[#1B3B2B] text-white'
+                      : 'text-[#3C4D43] hover:bg-white'
+                  }`}
+                >
+                  Số liệu trực tiếp (HOSO)
+                </button>
+              </div>
             </div>
           </div>
 
@@ -450,7 +599,11 @@ export function BaoCaoDssModule({ db }: BaoCaoDssModuleProps) {
                         <td className="py-3 px-3.5">
                           <div className="font-semibold text-[#111C17]">{row.TenDV}</div>
                           <div className="text-[11px] font-mono text-[#627369]">
-                            {row.MaDV} · Hạn gửi: {row.HanGui}
+                            {row.MaDV} · Hạn gửi: {row.HanGui} (
+                            {row.daysToDeadline >= 0
+                              ? `còn ${row.daysToDeadline} ngày`
+                              : `quá hạn ${Math.abs(row.daysToDeadline)} ngày`}
+                            )
                           </div>
                         </td>
                         <td className="py-3 px-3 text-right font-mono tabular-nums font-medium text-[#36473E]">
@@ -476,7 +629,11 @@ export function BaoCaoDssModule({ db }: BaoCaoDssModuleProps) {
                             ) : (
                               <AlertTriangle className="w-3.5 h-3.5" />
                             )}
-                            <span>{sty.shortLabel}</span>
+                            <span>
+                              {row.isDeadlineNoReceiptAlert
+                                ? `Đỏ: ≤3 ngày chưa nhận HS`
+                                : sty.shortLabel}
+                            </span>
                           </span>
                         </td>
                       </tr>
@@ -670,8 +827,8 @@ export function BaoCaoDssModule({ db }: BaoCaoDssModuleProps) {
                   </h3>
                 </div>
                 <p className="text-xs text-[#55665C] mt-1">
-                  Lọc tự động hồ sơ ở trạng thái <span className="font-mono font-semibold">DA_NHAN</span> quá {DSS2_DA_NHAN_LIMIT_DAYS} ngày hoặc{' '}
-                  <span className="font-mono font-semibold">CHO_BO_SUNG</span> quá hạn ({DSS2_CHO_BO_SUNG_LIMIT_DAYS} ngày).
+                  Lọc tự động hồ sơ ở trạng thái <span className="font-mono font-semibold">DA_NHAN</span> quá {report.thresholds.daNhanLimitDays} ngày hoặc{' '}
+                  <span className="font-mono font-semibold">CHO_BO_SUNG</span> quá hạn ({report.thresholds.choBoSungLimitDays} ngày).
                 </p>
               </div>
 
@@ -691,7 +848,7 @@ export function BaoCaoDssModule({ db }: BaoCaoDssModuleProps) {
             {report.dss2Overdue.length === 0 ? (
               <div className="p-8 text-center text-sm text-[#15803D] flex flex-col items-center gap-2">
                 <CheckCircle2 className="w-6 h-6" />
-                <span>Không có hồ sơ DA_NHAN quá 3 ngày hoặc CHO_BO_SUNG quá hạn tại mốc {referenceDate}.</span>
+                <span>Không có hồ sơ DA_NHAN quá {report.thresholds.daNhanLimitDays} ngày hoặc CHO_BO_SUNG quá hạn tại mốc {referenceDate}.</span>
               </div>
             ) : (
               <div className="overflow-x-auto">
@@ -766,15 +923,15 @@ export function BaoCaoDssModule({ db }: BaoCaoDssModuleProps) {
               </div>
               <p className="text-xs text-[#55665C] mt-1">
                 Công thức: <span className="font-mono font-semibold text-[#111C17]">Tỷ lệ = Số HS đủ ĐK xét / Chỉ tiêu</span> · Bật cảnh báo màu đỏ khi tỷ lệ{' '}
-                <span className="font-mono font-bold text-[#B91C1C]">&lt; {DSS3_MIN_SOURCE_RATIO.toFixed(1)}</span>.
+                <span className="font-mono font-bold text-[#B91C1C]">&lt; {report.thresholds.dss3MinSourceRatio.toFixed(1)}</span>.
               </p>
             </div>
 
             <div className="p-5 space-y-4">
               {report.dss3SourceRatios.map((row) => {
-                // Scale bar to 2.5x maximum, with threshold line at 1.5 / 2.5 = 60%
+                // Scale bar to 2.5x maximum, with threshold line from THAMSO
                 const pct = Math.min(100, (row.tyLeNguonTuyen / 2.5) * 100);
-                const thresholdPct = (DSS3_MIN_SOURCE_RATIO / 2.5) * 100;
+                const thresholdPct = (report.thresholds.dss3MinSourceRatio / 2.5) * 100;
                 return (
                   <div
                     key={row.MaNganh}
@@ -874,8 +1031,37 @@ export function BaoCaoDssModule({ db }: BaoCaoDssModuleProps) {
               </p>
             </div>
 
-            {/* Interactive p control */}
+            {/* Interactive p control (MA-3 auto suggestion + manual override) */}
             <div className="px-5 py-4 bg-[#F4F7F5] border-b border-[#DCE4DF] space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span
+                    className={`px-2 py-0.5 font-mono text-[11px] font-bold rounded border ${
+                      report.isAttendanceRateOverridden
+                        ? 'bg-[#FFFBEB] text-[#B45309] border-[#FDE68A]'
+                        : 'bg-[#F0FDF4] text-[#15803D] border-[#BBF7D0]'
+                    }`}
+                  >
+                    {report.isAttendanceRateOverridden
+                      ? 'Đang ghi đè p thủ công'
+                      : `Đề xuất tự động MA-3 năm: p = ${report.suggestedAttendanceRate3Yr.toFixed(3)}`}
+                  </span>
+                  {report.isAttendanceRateOverridden && (
+                    <button
+                      type="button"
+                      onClick={() => setAttendanceRateP(report.suggestedAttendanceRate3Yr)}
+                      className="h-6 px-2 text-[11px] font-semibold text-[#1B3B2B] bg-white hover:bg-[#E7F0EA] border border-[#B8C7BF] rounded inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>Khôi phục MA-3 ({report.suggestedAttendanceRate3Yr.toFixed(3)})</span>
+                    </button>
+                  )}
+                </div>
+                <span className="font-mono text-[11px] text-[#4F5F56]">
+                  Lịch sử NHAPHOC: {report.dss5MovingAvg.years.join(' – ')}
+                </span>
+              </div>
+
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <label className="flex items-center gap-2 text-xs font-semibold text-[#111C17]">
                   <Users className="w-4 h-4 text-[#1B3B2B]" />
@@ -884,19 +1070,19 @@ export function BaoCaoDssModule({ db }: BaoCaoDssModuleProps) {
                     type="number"
                     min="0.50"
                     max="1.00"
-                    step="0.01"
+                    step="0.001"
                     aria-label="Tỷ lệ dự báo đến nhập học p"
                     value={attendanceRateP}
                     onChange={(e) => handleRateInputChange(e.target.value)}
-                    className="w-20 h-8 px-2 text-sm font-mono font-bold tabular-nums bg-white border border-[#B5C4BC] rounded text-[#1B3B2B]"
+                    className="w-22 h-8 px-2 text-sm font-mono font-bold tabular-nums bg-white border border-[#B5C4BC] rounded text-[#1B3B2B]"
                   />
                   <span className="font-mono text-[#4F5F56]">
-                    ({Math.round(attendanceRateP * 100)}%)
+                    ({(attendanceRateP * 100).toFixed(1)}%)
                   </span>
                 </label>
 
                 <div className="flex items-center gap-1">
-                  {[0.7, 0.8, 0.85, 0.9, 0.95].map((preset) => (
+                  {[0.75, 0.8, report.suggestedAttendanceRate3Yr, 0.9, 0.95].map((preset) => (
                     <button
                       key={preset}
                       type="button"
@@ -907,7 +1093,9 @@ export function BaoCaoDssModule({ db }: BaoCaoDssModuleProps) {
                           : 'bg-white text-[#3C4D43] border-[#CBD5CF] hover:bg-[#EBF0ED]'
                       }`}
                     >
-                      {preset.toFixed(2)}
+                      {Math.abs(preset - report.suggestedAttendanceRate3Yr) < 0.0005
+                        ? `MA3 (${preset.toFixed(3)})`
+                        : preset.toFixed(2)}
                     </button>
                   ))}
                 </div>
@@ -919,13 +1107,36 @@ export function BaoCaoDssModule({ db }: BaoCaoDssModuleProps) {
                   type="range"
                   min="0.50"
                   max="1.00"
-                  step="0.01"
+                  step="0.005"
                   aria-label="Thanh trượt tỷ lệ dự báo đến nhập học p"
                   value={attendanceRateP}
                   onChange={(e) => handleRateInputChange(e.target.value)}
                   className="flex-1 accent-[#1B3B2B] cursor-pointer"
                 />
                 <span className="text-[11px] font-mono text-[#5C6E64]">1.00</span>
+              </div>
+
+              {/* 3-Year Historical NHAPHOC Moving Average Breakdown */}
+              <div className="bg-white border border-[#DCE4DF] rounded p-2.5 text-[11px]">
+                <div className="font-semibold text-[#1B3B2B] mb-1.5">
+                  Lịch sử tỷ lệ đến nhập học 3 năm gần nhất (NHAPHOC 2023–2025 → Trung bình trượt MA-3)
+                </div>
+                <div className="grid grid-cols-3 gap-2 font-mono">
+                  {report.dss5MovingAvg.yearlyAggregates.map((yr) => (
+                    <div
+                      key={yr.NamTS}
+                      className="px-2 py-1.5 bg-[#F8FAF9] border border-[#E5EAE7] rounded"
+                    >
+                      <div className="text-[#55665C]">Năm {yr.NamTS}</div>
+                      <div className="font-bold text-[#111C17]">
+                        {(yr.tyLeDenNhapHoc * 100).toFixed(2)}%
+                      </div>
+                      <div className="text-[10px] text-[#607268]">
+                        {yr.soDenNhapHoc}/{yr.soTrungTuyen} đến NH
+                      </div>
+                    </div>
+                  ))}
+                </div>
               </div>
             </div>
 
@@ -1000,22 +1211,69 @@ export function BaoCaoDssModule({ db }: BaoCaoDssModuleProps) {
 
           {/* DSS6: Real-time Enrollment Progress Chart (Đã nhập học vs Chỉ tiêu còn trống) */}
           <section className="xl:col-span-6 bg-white border border-[#D4DCD7] rounded-md overflow-hidden">
-            <div className="px-5 py-4 border-b border-[#E5EAE7]">
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-mono font-bold px-2 py-0.5 bg-[#1B3B2B] text-white rounded-xs">
-                  DSS6
-                </span>
-                <h3 className="text-base font-bold text-[#111C17]">
-                  Tiến độ nhập học thời gian thực theo từng ngành
-                </h3>
+            <div className="px-5 py-4 border-b border-[#E5EAE7] flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-mono font-bold px-2 py-0.5 bg-[#1B3B2B] text-white rounded-xs">
+                    DSS6
+                  </span>
+                  <h3 className="text-base font-bold text-[#111C17]">
+                    Tiến độ nhập học thời gian thực theo từng ngành
+                  </h3>
+                </div>
+                <p className="text-xs text-[#55665C] mt-1">
+                  Cập nhật trực tiếp từ CSDL <span className="font-mono">NHAPHOC/HOSO</span> · Hoàn thành{' '}
+                  <strong className="font-mono text-[#15803D]">
+                    {report.dss6Totals.tyLeHoanThanhPercent.toFixed(1)}%
+                  </strong>{' '}
+                  ({report.dss6Totals.daNhapHoc}/{report.dss6Totals.chiTieu}).
+                </p>
               </div>
-              <p className="text-xs text-[#55665C] mt-1">
-                So sánh số lượng thí sinh <span className="font-semibold text-[#15803D]">Đã nhập học (DA_NHAP_HOC)</span> với{' '}
-                <span className="font-semibold text-[#B45309]">Chỉ tiêu còn trống</span> cập nhật trực tiếp từ CSDL.
-              </p>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-[#F0FDF4] border border-[#BBF7D0] rounded text-[11px] font-mono font-bold text-[#15803D]">
+                  <Radio className={`w-3 h-3 ${dss6AutoRefresh ? 'animate-pulse' : ''}`} />
+                  <span>LIVE · {liveClockStr}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setDss6AutoRefresh((v) => !v)}
+                  className="h-7 px-2 text-[11px] font-medium bg-white border border-[#C6D1CA] hover:bg-[#F3F6F4] rounded cursor-pointer"
+                >
+                  {dss6AutoRefresh ? 'Tạm dừng' : 'Bật Live'}
+                </button>
+              </div>
             </div>
 
             <div className="p-5 space-y-4">
+              {/* Real-time status strip */}
+              <div className="grid grid-cols-4 gap-2 text-center text-[11px]">
+                <div className="p-2 bg-[#F0FDF4] border border-[#BBF7D0] rounded">
+                  <div className="text-[#166534]">Đã nhập học</div>
+                  <div className="font-mono text-sm font-bold text-[#15803D]">
+                    {report.dss6Totals.daNhapHoc}
+                  </div>
+                </div>
+                <div className="p-2 bg-[#F0F9FF] border border-[#BAE6FD] rounded">
+                  <div className="text-[#0369A1]">Chờ phúc tra</div>
+                  <div className="font-mono text-sm font-bold text-[#0284C7]">
+                    {report.dss6Totals.choPhucTra}
+                  </div>
+                </div>
+                <div className="p-2 bg-[#FFFBEB] border border-[#FDE68A] rounded">
+                  <div className="text-[#92400E]">Chờ đến</div>
+                  <div className="font-mono text-sm font-bold text-[#B45309]">
+                    {report.dss6Totals.trungTuyenChoDen}
+                  </div>
+                </div>
+                <div className="p-2 bg-[#FEF2F2] border border-[#FECACA] rounded">
+                  <div className="text-[#991B1B]">Không NH</div>
+                  <div className="font-mono text-sm font-bold text-[#B91C1C]">
+                    {report.dss6Totals.khongNhapHoc}
+                  </div>
+                </div>
+              </div>
+
               {/* Legend */}
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                 <span className="font-semibold text-[#1B3B2B]">
@@ -1194,6 +1452,26 @@ export function BaoCaoDssModule({ db }: BaoCaoDssModuleProps) {
           </section>
         </div>
       )}
+
+      {/* Fullscreen Command Room Wallboard Overlay */}
+      {wallboardOpen && (
+        <WallboardOverlay
+          db={db}
+          report={report}
+          runtimeAlerts={runtimeAlerts}
+          onClose={() => setWallboardOpen(false)}
+        />
+      )}
+
+      {/* 5 Military Administrative Print Templates Modal */}
+      <MilitaryPrintTemplatesModal
+        open={printCenterOpen}
+        initialTemplate="DE_NGHI_DIEM_CHUAN"
+        db={db}
+        maDot={selectedDot}
+        systemDate={systemDate}
+        onClose={() => setPrintCenterOpen(false)}
+      />
     </div>
   );
 }

@@ -1,8 +1,8 @@
 @import "tailwindcss";
 
 @theme {
-  --font-sans: "Be Vietnam Pro", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
 }
 
 @layer base {
@@ -36,7 +36,44 @@
   background: #8da095;
 }
 
+/* ============================================================================
+   Thể thức in ấn hành chính quân sự (@media print): A4 dọc, A4 ngang, A5
+   ============================================================================ */
+.mta-admin-serif {
+  font-family: "Times New Roman", Times, Georgia, serif;
+}
+
+@page {
+  size: A4 portrait;
+  margin: 14mm 16mm;
+}
+
+@page mta-a4-portrait {
+  size: A4 portrait;
+  margin: 14mm 16mm;
+}
+
+@page mta-a4-landscape {
+  size: A4 landscape;
+  margin: 10mm 12mm;
+}
+
+@page mta-a5-portrait {
+  size: A5 portrait;
+  margin: 9mm 10mm;
+}
+
 @media print {
+  html,
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
   body * {
     visibility: hidden;
   }
@@ -47,14 +84,45 @@
   }
 
   .mta-print-sheet {
-    position: fixed;
-    inset: 0;
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    box-shadow: none !important;
+    border: none !important;
+    overflow: visible !important;
+  }
+
+  .mta-print-sheet.print-a4-portrait {
+    page: mta-a4-portrait;
+  }
+
+  .mta-print-sheet.print-a4-landscape {
+    page: mta-a4-landscape;
+  }
+
+  .mta-print-sheet.print-a5-portrait {
+    page: mta-a5-portrait;
+  }
+
+  .mta-print-sheet table {
+    border-collapse: collapse;
     width: 100%;
-    margin: 0;
-    padding: 18mm 20mm;
-    background: #ffffff;
-    box-shadow: none;
-    border: none;
+  }
+
+  .mta-print-sheet thead {
+    display: table-header-group;
+  }
+
+  .mta-print-sheet tr,
+  .mta-print-sheet .print-avoid-break {
+    break-inside: avoid;
+    page-break-inside: avoid;
   }
 
   .no-print {
