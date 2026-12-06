@@ -578,7 +578,7 @@ export function useAdmissionStore() {
 
   useEffect(() => {
     if (!toast) return;
-    const timer = window.setTimeout(() => setToast(null), 5000);
+    const timer = window.setTimeout(() => setToast(null), 3000);
     return () => window.clearTimeout(timer);
   }, [toast]);
 
@@ -3766,7 +3766,7 @@ export function useAdmissionStore() {
         notify('error', msg);
         return { ok: false, error: msg };
       }
-      const perms = getPermissionsForRole(currentUser.MaNhom);
+      const perms = getPermissions(currentUser.MaNhom);
       if (!perms.canReadIsrTongHop) {
         const msg = 'Nhóm quyền hiện tại không được phép tổng hợp / đọc bảng ISR_TONGHOP.';
         notify('error', msg);
@@ -3812,7 +3812,7 @@ export function useAdmissionStore() {
         notify('error', accountExpiry.reason ?? 'Quyền tài khoản đã hết hiệu lực.');
         return false;
       }
-      const perms = getPermissionsForRole(currentUser.MaNhom);
+      const perms = getPermissions(currentUser.MaNhom);
       if (!perms.canManageIsrCanhBao) {
         notify('error', 'Nhóm quyền hiện tại không được phép sửa quy tắc giám sát ISR_QUYTAC.');
         return false;
@@ -3859,7 +3859,7 @@ export function useAdmissionStore() {
         notify('error', msg);
         return { ok: false, error: msg };
       }
-      const perms = getPermissionsForRole(currentUser.MaNhom);
+      const perms = getPermissions(currentUser.MaNhom);
       if (!perms.canManageIsrCanhBao) {
         const msg = 'Nhóm quyền hiện tại không được phép quét cảnh báo ISR_CANHBAO.';
         notify('error', msg);
@@ -3906,7 +3906,7 @@ export function useAdmissionStore() {
         notify('error', accountExpiry.reason ?? 'Quyền tài khoản đã hết hiệu lực.');
         return false;
       }
-      const perms = getPermissionsForRole(currentUser.MaNhom);
+      const perms = getPermissions(currentUser.MaNhom);
       if (!perms.canManageIsrCanhBao) {
         notify('error', 'Nhóm quyền hiện tại không có quyền xử lý cảnh báo ISR_CANHBAO.');
         return false;
@@ -3959,7 +3959,7 @@ export function useAdmissionStore() {
         notify('error', msg);
         return { ok: false, error: msg };
       }
-      const perms = getPermissionsForRole(currentUser.MaNhom);
+      const perms = getPermissions(currentUser.MaNhom);
       if (!perms.canVerifyIsrHoSo) {
         const msg = 'Nhóm quyền hiện tại không có quyền xác minh hồ sơ (ISR_XACMINH).';
         notify('error', msg);

@@ -43,6 +43,7 @@ export type TrangThaiNguoiDung = 'HoatDong' | 'TamKhoa';
 export type HanhDongNhatKy = 'LOGIN' | 'LOGOUT' | 'INSERT' | 'UPDATE' | 'EXPORT';
 
 export type MenuKey =
+  | 'tong_quan'
   | 'danh_muc'
   | 'ho_so'
   | 'xet_tuyen'

@@ -134,16 +134,16 @@ export function PublicLookupPortal({
   return (
     <div className="min-h-screen bg-[#EEF2EF] flex flex-col">
       {/* Header */}
-      <header className="bg-[#1B3B2B] text-white border-b border-[#12291E]">
+      <header className="bg-[#142E22] text-white border-b border-[#0E2219]">
         <div className="max-w-5xl mx-auto px-6 py-4 flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3.5">
-            <AcademyEmblem className="w-11 h-11 shrink-0" />
+            <AcademyEmblem className="w-10 h-10 shrink-0" />
             <div>
-              <p className="text-xs font-medium text-[#D6B975] tracking-wide">
-                Cổng thông tin công khai · Chỉ đọc bản KQ_CONGBO
+              <p className="text-[11px] font-medium text-[#DFC178] uppercase tracking-wider">
+                Học viện Kỹ thuật Quân sự
               </p>
               <h1 className="text-base sm:text-lg font-bold tracking-tight text-white">
-                Tra cứu Kết quả Tuyển sinh — Học viện Kỹ thuật Quân sự
+                Tra cứu Kết quả Tuyển sinh
               </h1>
             </div>
           </div>
@@ -151,7 +151,7 @@ export function PublicLookupPortal({
           <button
             type="button"
             onClick={onBack}
-            className="h-9 px-3.5 text-xs font-semibold text-white bg-[#274D3A] hover:bg-[#31614A] border border-[#3E7057] rounded inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            className="h-9 px-3.5 text-xs font-semibold text-white bg-white/10 hover:bg-white/15 border border-white/15 rounded-md inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
             <span>{backLabel}</span>
@@ -159,37 +159,14 @@ export function PublicLookupPortal({
         </div>
       </header>
 
-      {/* Public Security Notice */}
-      <div className="bg-[#F6FAF7] border-b border-[#D4E0D8] px-6 py-2.5 text-xs text-[#2B4336]">
-        <div className="max-w-5xl mx-auto flex flex-wrap items-center justify-between gap-2">
-          <span className="inline-flex items-center gap-2 font-medium">
-            <ShieldCheck className="w-4 h-4 text-[#1B3B2B] shrink-0" />
-            <span>
-              Chế độ chỉ đọc bảng công bố <strong className="font-mono">KQ_CONGBO</strong> (
-              {kqCongBo.length} bản ghi đã công bố · Họ tên và CCCD đã che · Tuyệt đối cách ly bảng{' '}
-              <span className="font-mono">THISINH_BM</span>).
-            </span>
-          </span>
-          <span className="font-mono text-[#4A6053] whitespace-nowrap">
-            Ngày hệ thống: {systemDate}
-          </span>
-        </div>
-      </div>
-
       {/* Main Content */}
       <main className="flex-1 max-w-5xl w-full mx-auto px-6 py-8 space-y-6">
         {/* Search Card */}
-        <section className="bg-white border border-[#D4DCD7] rounded-md p-6">
-          <div className="flex flex-wrap items-start justify-between gap-4 pb-4 mb-5 border-b border-[#E5EAE7]">
-            <div>
-              <h2 className="text-lg font-bold text-[#111C17]">
-                Tra cứu kết quả xét tuyển đợt DOT2026
-              </h2>
-              <p className="text-xs text-[#4F5F56] mt-1">
-                Nhập <strong>Mã hồ sơ</strong> (ví dụ <code className="font-mono">HS26-0001</code>)
-                hoặc <strong>4 số cuối CCCD</strong> kèm tùy chọn năm sinh.
-              </p>
-            </div>
+        <section className="bg-white border border-slate-200 rounded-lg p-6">
+          <div className="flex flex-wrap items-center justify-between gap-4 pb-4 mb-5 border-b border-slate-100">
+            <h2 className="text-lg font-bold text-slate-900">
+              Tra cứu kết quả đợt DOT2026
+            </h2>
 
             {/* Rate Limiter Badge */}
             <div

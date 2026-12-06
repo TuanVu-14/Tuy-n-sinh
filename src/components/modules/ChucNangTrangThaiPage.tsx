@@ -68,29 +68,18 @@ export function ChucNangTrangThaiPage({
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[#1B3B2B]">
-            <ClipboardList className="w-4 h-4" />
-            <span>Bảng 2.8 · Ma trận đối chiếu đồ án</span>
-          </div>
-          <h2 className="text-xl font-bold text-[#111C17] mt-0.5">
-            Chức năng – Mô-đun – Trạng thái hoàn thành ({summary.total} chức năng CN)
-          </h2>
-          <p className="text-sm text-[#4F5F56] mt-0.5">
-            Đối chiếu đầy đủ 20 chức năng Bảng 2.8 (CN1.1–CN5.3) và 3 chức năng Phân hệ ISR
-            (CN5.4 Thông tin · CN5.5 Giám sát · CN5.6 Xác minh) cùng mức hoàn thành.
-          </p>
-        </div>
+      <div className="flex items-center gap-2.5">
+        <h2 className="text-xl font-bold text-slate-900">
+          Chức năng – Mô-đun – Trạng thái ({summary.total})
+        </h2>
       </div>
 
       {/* KPI Summary Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-white border border-[#D4DCD7] rounded-md p-4">
-          <div className="text-xs text-[#55665C]">Tổng số chức năng (Bảng 2.8 + ISR)</div>
-          <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-[#111C17]">
+        <div className="bg-white border border-slate-200 rounded-lg p-4">
+          <div className="text-xs text-slate-500">Tổng chức năng</div>
+          <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-slate-900">
             {summary.total}
-            <span className="text-xs font-sans font-normal text-[#5C6E64] ml-1.5">chức năng CN</span>
           </div>
         </div>
         <div className="bg-[#F0FDF4] border border-[#BBF7D0] rounded-md p-4">

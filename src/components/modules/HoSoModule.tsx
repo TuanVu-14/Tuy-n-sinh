@@ -1,5 +1,4 @@
 import React, { useMemo, useState } from 'react';
-import { ClipboardCheck, FileInput } from 'lucide-react';
 import type { ReceivedApplicationSummary } from '../../hooks/useAdmissionStore';
 import type { DatabaseState, NGUOIDUNG, TrangThaiHoSo } from '../../types/schema';
 import type { IntakeCandidateDraft } from '../../utils/intakeValidation';
@@ -9,6 +8,7 @@ import type {
   RunIsrVerificationResult,
 } from '../../utils/isrEngine';
 import { type RolePermissions, filterHosoByRoleScope } from '../../utils/rbac';
+import { PageHeader, TabBar } from '../ui/AdminUi';
 import { TheoDoiHoSoView } from './hoso/TheoDoiHoSoView';
 import { TiepNhanHoSoView } from './hoso/TiepNhanHoSoView';
 
@@ -70,58 +70,20 @@ export function HoSoModule({
   );
 
   return (
-    <div className="space-y-5">
-      {/* Module Title & 2-Screen Switcher */}
-      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
-        <div>
-          <h2 className="text-xl font-bold text-[#111C17]">
-            Hồ sơ Sơ tuyển — Tiếp nhận &amp; Theo dõi{' '}
-            <span className="font-mono text-sm font-semibold text-[#1B3B2B]">
-              [CN2.1–CN2.4]
-            </span>
-          </h2>
-          <p className="text-sm text-[#4F5F56] mt-0.5">
-            Tiếp nhận đơn lẻ/theo lô sinh mã <span className="font-mono text-xs">HS26-0001</span>{' '}
-            và kiểm tra đủ 8 cột bảng quyết định (CN2.1/2.2); theo dõi vòng đời, nhắc hạn bổ sung
-            &amp; tra cứu mã QR (CN2.3/2.4).
-          </p>
-        </div>
+    <div>
+      <PageHeader
+        title="Hồ sơ"
+        cnCode={subScreen === 'TIEP_NHAN' ? 'CN2.1–2.2' : 'CN2.3–2.4'}
+      />
 
-        <div
-          role="tablist"
-          aria-label="Màn hình Hồ sơ sơ tuyển"
-          className="flex items-center gap-1 p-1 bg-[#E7ECE9] rounded-md self-start lg:self-auto"
-        >
-          <button
-            role="tab"
-            aria-selected={subScreen === 'TIEP_NHAN'}
-            type="button"
-            onClick={() => setSubScreen('TIEP_NHAN')}
-            className={`px-3.5 py-2 text-xs font-medium rounded flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              subScreen === 'TIEP_NHAN'
-                ? 'bg-white text-[#1B3B2B] font-semibold shadow-xs'
-                : 'text-[#44564C] hover:text-[#111C17]'
-            }`}
-          >
-            <FileInput className="w-3.5 h-3.5" />
-            <span>Tiếp nhận &amp; Kiểm tra [CN2.1 · CN2.2]</span>
-          </button>
-          <button
-            role="tab"
-            aria-selected={subScreen === 'THEO_DOI'}
-            type="button"
-            onClick={() => setSubScreen('THEO_DOI')}
-            className={`px-3.5 py-2 text-xs font-medium rounded flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              subScreen === 'THEO_DOI'
-                ? 'bg-white text-[#1B3B2B] font-semibold shadow-xs'
-                : 'text-[#44564C] hover:text-[#111C17]'
-            }`}
-          >
-            <ClipboardCheck className="w-3.5 h-3.5" />
-            <span>Theo dõi &amp; Bổ sung [CN2.3 · CN2.4] ({scopedCount})</span>
-          </button>
-        </div>
-      </div>
+      <TabBar<HoSoSubScreen>
+        activeKey={subScreen}
+        onChange={setSubScreen}
+        tabs={[
+          { key: 'TIEP_NHAN', label: 'Tiếp nhận' },
+          { key: 'THEO_DOI', label: 'Theo dõi', count: scopedCount },
+        ]}
+      />
 
       {subScreen === 'TIEP_NHAN' ? (
         <TiepNhanHoSoView

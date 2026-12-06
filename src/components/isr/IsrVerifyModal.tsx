@@ -118,12 +118,9 @@ export function IsrVerifyModal({
           <div className="flex items-center gap-2.5">
             <ShieldCheck className="h-5 w-5 text-emerald-300" />
             <div>
-              <h3 className="text-sm font-bold tracking-wide uppercase">
-                CN5.6 · Xác minh hồ sơ (ISR – R): {hoso.MaHS}
+              <h3 className="text-sm font-semibold tracking-wide">
+                CN5.6 · Xác minh hồ sơ: {hoso.MaHS}
               </h3>
-              <p className="text-[11px] text-emerald-100">
-                Kiểm tra 6 tiêu chí độc lập · Kết quả Nghi vấn chỉ gắn cờ, không tự đổi trạng thái hồ sơ
-              </p>
             </div>
           </div>
           <button
@@ -163,9 +160,9 @@ export function IsrVerifyModal({
                 <strong className="text-slate-800">
                   {tinh ? `${tinh.TenTinh} (${tinh.MaTinh})` : tsCb.MaTinh}
                 </strong>{' '}
-                / {tsCb.Vung === 'MienBac' ? 'Miền Bắc' : 'Miền Nam'} · Trạng thái hiện tại:{' '}
+                / {tsCb.Vung === 'MienBac' ? 'Miền Bắc' : 'Miền Nam'} · Trạng thái:{' '}
                 <span className="inline-block rounded border border-slate-300 bg-white px-1.5 py-0.5 font-mono text-[11px] font-semibold text-slate-800">
-                  {LABELS_TRANG_THAI[hoso.TrangThai]}
+                  {LABELS_TRANGTHAI_HOSO[hoso.TrangThai]}
                 </span>
               </div>
               <div className="font-mono text-[11px] text-slate-500">

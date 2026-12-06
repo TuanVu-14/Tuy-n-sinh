@@ -58,19 +58,13 @@ export function BaoCaoMauCn52Panel({
       {/* Header & Print Center Bar */}
       <section className="bg-white border border-[#D4DCD7] rounded-md p-5 space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="font-mono text-xs font-bold px-2 py-0.5 bg-[#1B3B2B] text-white rounded-xs">
-                CN5.2
-              </span>
-              <h3 className="text-base font-bold text-[#111C17]">
-                Báo cáo thống kê theo mẫu, Xuất CSV &amp; Đối chiếu tổng số chéo
-              </h3>
-            </div>
-            <p className="text-xs text-[#4F5F56] mt-1">
-              Tổng hợp chuẩn 3 biểu thống kê đợt <span className="font-mono font-semibold">{maDot}</span>,
-              tự động đối chiếu chéo 7 chỉ tiêu tổng số và xuất 5 mẫu in hành chính quân sự.
-            </p>
+          <div className="flex items-center gap-2">
+            <span className="font-mono text-[11px] font-bold px-2 py-0.5 bg-[#1B3B2B] text-white rounded">
+              CN5.2
+            </span>
+            <h3 className="text-base font-bold text-slate-900">
+              Báo cáo thống kê &amp; Đối chiếu ({maDot})
+            </h3>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">

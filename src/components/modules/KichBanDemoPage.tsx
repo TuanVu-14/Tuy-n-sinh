@@ -58,19 +58,11 @@ export function KichBanDemoPage({
   return (
     <div className="space-y-6">
       {/* Header + Reset to Demo State Action */}
-      <div className="bg-white border border-[#D4DCD7] rounded-md p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+      <div className="bg-white border border-slate-200 rounded-lg p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[#1B3B2B]">
-            <Presentation className="w-4 h-4" />
-            <span>Hướng dẫn trình diễn bảo vệ đồ án</span>
-          </div>
-          <h2 className="text-xl font-bold text-[#111C17] mt-0.5">
-            Kịch bản Demo 10 phút ({DEMO_SCRIPT_10_MIN.length} chặng · Tổng {totalMinutes} phút)
+          <h2 className="text-xl font-bold text-slate-900">
+            Kịch bản Demo 10 phút ({DEMO_SCRIPT_10_MIN.length} chặng · {totalMinutes} phút)
           </h2>
-          <p className="text-sm text-[#4F5F56] mt-0.5">
-            Bấm nút <strong>Về trạng thái demo</strong> trước khi trình bày để đưa 32 bảng dữ liệu,
-            280 hồ sơ mẫu, chế độ Offline, chuỗi băm NHATKY và ngày hệ thống về trạng thái chuẩn ban đầu.
-          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">

@@ -37,11 +37,12 @@ export interface RolePermissionSet {
 export type RolePermissions = RolePermissionSet;
 
 export const MENU_DEFINITIONS: Array<{ key: MenuKey; label: string }> = [
+  { key: 'tong_quan', label: 'Tổng quan' },
   { key: 'danh_muc', label: 'Danh mục' },
-  { key: 'ho_so', label: 'Hồ sơ sơ tuyển' },
+  { key: 'ho_so', label: 'Hồ sơ' },
   { key: 'xet_tuyen', label: 'Xét tuyển' },
   { key: 'nhap_hoc', label: 'Nhập học' },
-  { key: 'bao_cao', label: 'Báo cáo & Hỗ trợ QĐ' },
+  { key: 'bao_cao', label: 'Báo cáo' },
   { key: 'quan_tri', label: 'Quản trị' },
 ];
 
@@ -352,7 +353,7 @@ export const DEFAULT_PHANQUYEN: PHANQUYEN[] = [
 
 export const ROLE_PERMISSIONS: Record<MaNhomQuyen, RolePermissionSet> = {
   PHONG_DAO_TAO: {
-    visibleMenus: ['danh_muc', 'ho_so', 'xet_tuyen', 'nhap_hoc', 'bao_cao'],
+    visibleMenus: ['tong_quan', 'danh_muc', 'ho_so', 'xet_tuyen', 'nhap_hoc', 'bao_cao'],
     canReadBusinessData: true,
     canManageCatalog: true,
     canManagePlan: true,
@@ -374,7 +375,7 @@ export const ROLE_PERMISSIONS: Record<MaNhomQuyen, RolePermissionSet> = {
     canDeletePhysical: false,
   },
   TO_TIEP_NHAN: {
-    visibleMenus: ['ho_so', 'danh_muc', 'bao_cao'],
+    visibleMenus: ['tong_quan', 'ho_so', 'danh_muc', 'bao_cao'],
     canReadBusinessData: true,
     canManageCatalog: false,
     canManagePlan: false,
@@ -396,7 +397,7 @@ export const ROLE_PERMISSIONS: Record<MaNhomQuyen, RolePermissionSet> = {
     canDeletePhysical: false,
   },
   TO_XU_LY_DIEM: {
-    visibleMenus: ['xet_tuyen', 'ho_so', 'danh_muc', 'bao_cao'],
+    visibleMenus: ['tong_quan', 'xet_tuyen', 'ho_so', 'danh_muc', 'bao_cao'],
     canReadBusinessData: true,
     canManageCatalog: false,
     canManagePlan: false,
@@ -418,7 +419,7 @@ export const ROLE_PERMISSIONS: Record<MaNhomQuyen, RolePermissionSet> = {
     canDeletePhysical: false,
   },
   LANH_DAO_HDTS: {
-    visibleMenus: ['bao_cao', 'xet_tuyen', 'ho_so', 'nhap_hoc', 'danh_muc', 'quan_tri'],
+    visibleMenus: ['tong_quan', 'danh_muc', 'ho_so', 'xet_tuyen', 'nhap_hoc', 'bao_cao', 'quan_tri'],
     canReadBusinessData: true,
     canManageCatalog: false,
     canManagePlan: true,
@@ -440,7 +441,7 @@ export const ROLE_PERMISSIONS: Record<MaNhomQuyen, RolePermissionSet> = {
     canDeletePhysical: false,
   },
   BAN_TIEP_NHAN: {
-    visibleMenus: ['nhap_hoc', 'ho_so', 'bao_cao'],
+    visibleMenus: ['tong_quan', 'nhap_hoc', 'ho_so', 'bao_cao'],
     canReadBusinessData: true,
     canManageCatalog: false,
     canManagePlan: false,
@@ -462,7 +463,7 @@ export const ROLE_PERMISSIONS: Record<MaNhomQuyen, RolePermissionSet> = {
     canDeletePhysical: false,
   },
   BAN_KHAM_PHUC_TRA: {
-    visibleMenus: ['nhap_hoc', 'ho_so'],
+    visibleMenus: ['tong_quan', 'nhap_hoc', 'ho_so'],
     canReadBusinessData: true,
     canManageCatalog: false,
     canManagePlan: false,
@@ -484,7 +485,7 @@ export const ROLE_PERMISSIONS: Record<MaNhomQuyen, RolePermissionSet> = {
     canDeletePhysical: false,
   },
   BAN_THAM_TRA: {
-    visibleMenus: ['nhap_hoc', 'ho_so'],
+    visibleMenus: ['tong_quan', 'nhap_hoc', 'ho_so'],
     canReadBusinessData: true,
     canManageCatalog: false,
     canManagePlan: false,
