@@ -32,12 +32,14 @@ import {
 } from '../../../utils/rbac';
 import { IsrVerifyModal } from '../../isr/IsrVerifyModal';
 import {
+  ConfirmDialog,
   EmptyTableRow,
   PaginationBar,
   RightDrawer,
   STATUS_CHIP_META,
   StatusChip,
   UI,
+  formatDateVN,
 } from '../../ui/AdminUi';
 import { PrintDocumentModal, type PrintDocumentType } from './PrintDocumentModal';
 
@@ -583,38 +585,38 @@ export function TheoDoiHoSoView({
                       </span>
                     </div>
                     <div>
-                      <span className="text-[#6B7280] text-[12px] block">Ngày sinh / Giới tính</span>
+                      <span className="text-[#4B5563] text-[12px] block">Ngày sinh / Giới tính</span>
                       <span>
-                        {selectedTs.NgaySinh} · {LABELS_GIOITINH[selectedTs.GioiTinh]}
+                        {formatDateVN(selectedTs.NgaySinh)} · {LABELS_GIOITINH[selectedTs.GioiTinh]}
                       </span>
                     </div>
                     <div>
-                      <span className="text-[#6B7280] text-[12px] block">Vùng</span>
+                      <span className="text-[#4B5563] text-[12px] block">Vùng</span>
                       <span>{LABELS_VUNG[selectedTs.Vung]}</span>
                     </div>
                   </>
                 )}
                 <div>
-                  <span className="text-[#6B7280] text-[12px] block">Ngành / Tổ hợp</span>
+                  <span className="text-[#4B5563] text-[12px] block">Ngành / Tổ hợp</span>
                   <span className="font-medium">
                     {nganhMap.get(selectedHs.MaNganh) ?? selectedHs.MaNganh} ({selectedHs.ToHop})
                   </span>
                 </div>
                 <div>
-                  <span className="text-[#6B7280] text-[12px] block">Điểm xét tuyển</span>
-                  <span className="font-mono font-bold text-[#1F3D2B]">
+                  <span className="text-[#4B5563] text-[12px] block">Điểm xét tuyển</span>
+                  <span className="font-mono font-bold text-[#1F3D2B] tabular-nums">
                     {selectedHs.DiemXetTuyen.toFixed(2)}
                   </span>
                 </div>
                 <div>
-                  <span className="text-[#6B7280] text-[12px] block">Ngày nhận</span>
-                  <span className="font-mono">{selectedHs.NgayNhan}</span>
+                  <span className="text-[#4B5563] text-[12px] block">Ngày nhận</span>
+                  <span className="font-mono tabular-nums">{formatDateVN(selectedHs.NgayNhan)}</span>
                 </div>
                 {selectedHs.HanBoSung && (
                   <div>
-                    <span className="text-[#6B7280] text-[12px] block">Hạn bổ sung</span>
-                    <span className="font-mono text-[#B45309] font-medium">
-                      {selectedHs.HanBoSung}
+                    <span className="text-[#4B5563] text-[12px] block">Hạn bổ sung</span>
+                    <span className="font-mono text-[#92400E] font-medium tabular-nums">
+                      {formatDateVN(selectedHs.HanBoSung)}
                     </span>
                   </div>
                 )}
@@ -801,45 +803,24 @@ export function TheoDoiHoSoView({
                 {selectedHs.TrangThai !== 'DA_HUY' &&
                   allowedNextStatuses.includes('DA_HUY') && (
                     <div className="pt-2 border-t border-[#E5E7EB]">
-                      {!confirmCancelOpen ? (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          type="text"
+                          value={cancelReason}
+                          onChange={(e) => setCancelReason(e.target.value)}
+                          placeholder="Lý do hủy hồ sơ *"
+                          className={`${UI.input} flex-1 min-w-[180px]`}
+                        />
                         <button
                           type="button"
+                          disabled={!cancelReason.trim()}
                           onClick={() => setConfirmCancelOpen(true)}
-                          className="text-[12px] font-medium text-[#B91C1C] hover:underline inline-flex items-center gap-1 cursor-pointer"
+                          className={UI.btnDanger}
                         >
                           <Ban className="w-3.5 h-3.5" />
                           <span>Hủy hồ sơ</span>
                         </button>
-                      ) : (
-                        <div className="flex items-center gap-2">
-                          <input
-                            type="text"
-                            value={cancelReason}
-                            onChange={(e) => setCancelReason(e.target.value)}
-                            placeholder="Lý do hủy *"
-                            className={`${UI.input} flex-1`}
-                          />
-                          <button
-                            type="button"
-                            disabled={!cancelReason.trim()}
-                            onClick={async () => {
-                              await onCancelApplication(selectedHs.MaHS, cancelReason);
-                              setConfirmCancelOpen(false);
-                              setCancelReason('');
-                            }}
-                            className={UI.btnDanger}
-                          >
-                            Xác nhận hủy
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmCancelOpen(false)}
-                            className={UI.btnSecondary}
-                          >
-                            Hủy
-                          </button>
-                        </div>
-                      )}
+                      </div>
                     </div>
                   )}
               </section>
@@ -853,8 +834,8 @@ export function TheoDoiHoSoView({
               <div className="border border-[#E5E7EB] rounded-[6px] overflow-hidden">
                 <table className="w-full text-[12px] border-collapse">
                   <thead>
-                    <tr className="bg-[#F9FAFB] border-b border-[#E5E7EB] text-left font-semibold text-[#4B5563]">
-                      <th className="py-2 px-3 whitespace-nowrap">Thời gian</th>
+                    <tr className="bg-[#F9FAFB] border-b border-[#E5E7EB] text-left font-semibold text-[#374151]">
+                      <th className="py-2 px-3 text-right whitespace-nowrap">Thời gian</th>
                       <th className="py-2 px-3 whitespace-nowrap">Trạng thái</th>
                       <th className="py-2 px-3 whitespace-nowrap">Người thực hiện</th>
                       <th className="py-2 px-3">Ghi chú</th>
@@ -866,8 +847,8 @@ export function TheoDoiHoSoView({
                     ) : (
                       selectedHistory.map((td) => (
                         <tr key={td.MaTD} className={UI.tableRow}>
-                          <td className="py-2 px-3 font-mono text-[#6B7280] whitespace-nowrap">
-                            {td.ThoiGian}
+                          <td className="py-2 px-3 text-right font-mono text-[#4B5563] whitespace-nowrap tabular-nums">
+                            {formatDateVN(td.ThoiGian, true)}
                           </td>
                           <td className="py-2 px-3 whitespace-nowrap">
                             <StatusChip status={td.TrangThaiMoi} compact />
@@ -886,6 +867,21 @@ export function TheoDoiHoSoView({
           </div>
         )}
       </RightDrawer>
+
+      <ConfirmDialog
+        open={confirmCancelOpen && Boolean(selectedHs)}
+        title={`Hủy hồ sơ ${selectedHs?.MaHS ?? ''}?`}
+        message={`Hồ sơ sẽ chuyển sang trạng thái Đã hủy (không xóa vật lý). Lý do: ${cancelReason}`}
+        confirmLabel="Xác nhận"
+        danger
+        onCancel={() => setConfirmCancelOpen(false)}
+        onConfirm={async () => {
+          if (!selectedHs) return;
+          await onCancelApplication(selectedHs.MaHS, cancelReason);
+          setConfirmCancelOpen(false);
+          setCancelReason('');
+        }}
+      />
 
       {printPreview && (
         <PrintDocumentModal

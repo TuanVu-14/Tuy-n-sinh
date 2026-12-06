@@ -9,6 +9,7 @@ import {
   PageHeader,
   StatusChip,
   UI,
+  formatDateVN,
 } from '../ui/AdminUi';
 
 interface TongQuanModuleProps {
@@ -130,7 +131,7 @@ export function TongQuanModule({
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5 mb-4">
         {kpis.map((item) => (
           <div key={item.label} className={`${UI.card} p-4`}>
-            <div className="text-[13px] text-[#6B7280] font-medium">{item.label}</div>
+            <div className="text-[13px] text-[#4B5563] font-medium">{item.label}</div>
             <div className={`mt-1.5 text-[24px] font-bold font-mono tabular-nums ${item.accent}`}>
               {item.value}
             </div>
@@ -215,7 +216,7 @@ export function TongQuanModule({
                     {scoreOnly ? 'Ngành' : 'Họ tên'}
                   </th>
                   <th className="py-2.5 px-3 whitespace-nowrap">Đơn vị</th>
-                  <th className="py-2.5 px-3 whitespace-nowrap">Hạn / Ngày</th>
+                  <th className="py-2.5 px-3 text-right whitespace-nowrap">Hạn / Ngày</th>
                   <th className="py-2.5 px-3 whitespace-nowrap">Trạng thái</th>
                 </tr>
               </thead>
@@ -246,8 +247,8 @@ export function TongQuanModule({
                         <td className="py-2.5 px-3 text-[#4B5563] max-w-[140px] truncate">
                           {dvMap.get(h.MaDV) ?? h.MaDV}
                         </td>
-                        <td className="py-2.5 px-3 font-mono text-[12px] text-[#6B7280] whitespace-nowrap">
-                          {h.HanBoSung ?? h.NgayNhan}
+                        <td className="py-2.5 px-3 text-right font-mono text-[12px] text-[#4B5563] whitespace-nowrap tabular-nums">
+                          {formatDateVN(h.HanBoSung ?? h.NgayNhan)}
                         </td>
                         <td className="py-2.5 px-3 whitespace-nowrap">
                           <StatusChip status={h.TrangThai} compact />

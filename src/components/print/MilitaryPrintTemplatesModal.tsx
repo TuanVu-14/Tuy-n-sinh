@@ -3,6 +3,7 @@ import { FileText, Printer, X } from 'lucide-react';
 import type { DatabaseState } from '../../types/schema';
 import { LABELS_GIOITINH, LABELS_KETQUA_KIEMTRA, LABELS_VUNG } from '../../types/schema';
 import { buildCn52ReconciledReport } from '../../utils/reportCn52Engine';
+import { formatDateVN } from '../ui/AdminUi';
 
 export type MilitaryPrintTemplateId =
   | 'DE_NGHI_DIEM_CHUAN'
@@ -160,6 +161,10 @@ function MilitaryFooterBlock({
         <div className="italic text-[11px] mt-0.5">(Ký, ghi rõ họ tên và đóng dấu)</div>
         <div className={compact ? 'h-12' : 'h-16'} />
         <div className="font-bold">{signerName}</div>
+      </div>
+
+      <div className="col-span-12 pt-4 mt-2 border-t border-black/20 text-center text-[10px] tracking-widest uppercase text-black/45">
+        MẪU – DỮ LIỆU GIẢ LẬP
       </div>
     </div>
   );
@@ -513,8 +518,8 @@ export function MilitaryPrintTemplatesModal({
                       <td className="border border-black px-2 py-1 font-semibold">
                         {item.ts?.HoTen ?? item.hs.MaTS}
                       </td>
-                      <td className="border border-black px-2 py-1 text-center tabular-nums">
-                        {item.ts?.NgaySinh ?? '—'}
+                      <td className="border border-black px-2 py-1 text-right tabular-nums">
+                        {formatDateVN(item.ts?.NgaySinh)}
                       </td>
                       <td className="border border-black px-1.5 py-1 text-center">
                         {item.ts ? LABELS_GIOITINH[item.ts.GioiTinh] : '—'}
@@ -597,7 +602,7 @@ export function MilitaryPrintTemplatesModal({
                     <div>
                       Ngày sinh:{' '}
                       <strong className="tabular-nums">
-                        {selectedCandidate.ts?.NgaySinh ?? '—'}
+                        {formatDateVN(selectedCandidate.ts?.NgaySinh)}
                       </strong>
                     </div>
                     <div>
@@ -708,7 +713,7 @@ export function MilitaryPrintTemplatesModal({
 
               <div className="text-[12.5px] leading-relaxed space-y-1.5 mb-4">
                 <p>
-                  Hôm nay, vào lúc 15 giờ 00 phút ngày {systemDate}, tại Học viện Kỹ thuật Quân sự,
+                  Hôm nay, vào lúc 15 giờ 00 phút ngày {formatDateVN(systemDate)}, tại Học viện Kỹ thuật Quân sự,
                   chúng tôi gồm:
                 </p>
                 <p>

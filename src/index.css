@@ -30,12 +30,14 @@
     font-variant-numeric: tabular-nums;
   }
 
+  a:focus-visible,
+  [tabindex]:focus-visible,
   input:focus-visible,
   select:focus-visible,
   textarea:focus-visible,
   button:focus-visible {
-    outline: 2px solid #2F6B45;
-    outline-offset: 1px;
+    outline: 2px solid #1F3D2B;
+    outline-offset: 2px;
   }
 }
 
@@ -67,22 +69,22 @@
 
 @page {
   size: A4 portrait;
-  margin: 14mm 16mm;
+  margin: 2cm;
 }
 
 @page mta-a4-portrait {
   size: A4 portrait;
-  margin: 14mm 16mm;
+  margin: 2cm;
 }
 
 @page mta-a4-landscape {
   size: A4 landscape;
-  margin: 10mm 12mm;
+  margin: 2cm;
 }
 
 @page mta-a5-portrait {
   size: A5 portrait;
-  margin: 9mm 10mm;
+  margin: 1.5cm;
 }
 
 @media print {

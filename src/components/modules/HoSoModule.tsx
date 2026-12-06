@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import type { ReceivedApplicationSummary } from '../../hooks/useAdmissionStore';
 import type { DatabaseState, NGUOIDUNG, TrangThaiHoSo } from '../../types/schema';
 import type { IntakeCandidateDraft } from '../../utils/intakeValidation';
@@ -17,6 +17,8 @@ interface HoSoModuleProps {
   permissions: RolePermissions;
   currentUser: NGUOIDUNG;
   systemDate: string;
+  requestedSubTab?: string | null;
+  onSubTabChange?: (sub: string) => void;
   onReceiveSingle: (
     draft: IntakeCandidateDraft
   ) => Promise<{ ok: boolean; error?: string; received?: ReceivedApplicationSummary }>;
@@ -52,6 +54,8 @@ export function HoSoModule({
   permissions,
   currentUser,
   systemDate,
+  requestedSubTab,
+  onSubTabChange,
   onReceiveSingle,
   onReceiveBatch,
   onUpdateStatus,
@@ -60,9 +64,25 @@ export function HoSoModule({
   onVerifyIsrApplication,
 }: HoSoModuleProps) {
   const [subScreen, setSubScreen] = useState<HoSoSubScreen>(
-    permissions.canReceiveApplication ? 'TIEP_NHAN' : 'THEO_DOI'
+    requestedSubTab === 'theo_doi'
+      ? 'THEO_DOI'
+      : requestedSubTab === 'tiep_nhan'
+        ? 'TIEP_NHAN'
+        : permissions.canReceiveApplication
+          ? 'TIEP_NHAN'
+          : 'THEO_DOI'
   );
   const [focusMaHS, setFocusMaHS] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (requestedSubTab === 'tiep_nhan') setSubScreen('TIEP_NHAN');
+    else if (requestedSubTab === 'theo_doi') setSubScreen('THEO_DOI');
+  }, [requestedSubTab]);
+
+  const handleChangeSub = (next: HoSoSubScreen) => {
+    setSubScreen(next);
+    onSubTabChange?.(next === 'TIEP_NHAN' ? 'tiep_nhan' : 'theo_doi');
+  };
 
   const scopedCount = useMemo(
     () => filterHosoByRoleScope(db.HOSO, currentUser.MaNhom).length,
@@ -72,13 +92,13 @@ export function HoSoModule({
   return (
     <div>
       <PageHeader
-        title="Hồ sơ"
+        title={subScreen === 'TIEP_NHAN' ? 'Tiếp nhận hồ sơ' : 'Theo dõi hồ sơ'}
         cnCode={subScreen === 'TIEP_NHAN' ? 'CN2.1–2.2' : 'CN2.3–2.4'}
       />
 
       <TabBar<HoSoSubScreen>
         activeKey={subScreen}
-        onChange={setSubScreen}
+        onChange={handleChangeSub}
         tabs={[
           { key: 'TIEP_NHAN', label: 'Tiếp nhận' },
           { key: 'THEO_DOI', label: 'Theo dõi', count: scopedCount },
@@ -95,7 +115,7 @@ export function HoSoModule({
           onReceiveBatch={onReceiveBatch}
           onInspectCreated={(maHS) => {
             setFocusMaHS(maHS);
-            setSubScreen('THEO_DOI');
+            handleChangeSub('THEO_DOI');
           }}
         />
       ) : (

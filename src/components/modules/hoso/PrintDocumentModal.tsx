@@ -2,6 +2,7 @@ import React from 'react';
 import { Printer, X } from 'lucide-react';
 import type { ReceivedApplicationSummary } from '../../../hooks/useAdmissionStore';
 import { SHORT_LABELS_TRANGTHAI_HOSO } from '../../../types/schema';
+import { formatDateVN } from '../../ui/AdminUi';
 
 export type PrintDocumentType = 'BIEN_NHAN' | 'PHIEU_BO_SUNG';
 
@@ -74,7 +75,7 @@ export function PrintDocumentModal({
         </div>
 
         {/* Formal Printable Sheet */}
-        <div className="mta-print-sheet p-8 sm:p-10 bg-white text-[#111814] space-y-6 text-sm leading-relaxed">
+        <div className="mta-print-sheet mta-admin-serif print-a4-portrait p-8 sm:p-10 bg-white text-[#111814] space-y-6 text-sm leading-relaxed">
           {/* Official Vietnamese Institutional Letterhead */}
           <div className="grid grid-cols-2 gap-4 text-center">
             <div>
@@ -119,7 +120,9 @@ export function PrintDocumentModal({
             </div>
             <div>
               <span className="text-[#4F5E55]">Ngày tiếp nhận:</span>{' '}
-              <strong className="font-mono">{first?.NgayNhan ?? today.toISOString().slice(0, 10)}</strong>
+              <strong className="font-mono">
+                {formatDateVN(first?.NgayNhan ?? today.toISOString().slice(0, 10))}
+              </strong>
             </div>
             <div>
               <span className="text-[#4F5E55]">Cán bộ tiếp nhận:</span>{' '}
@@ -232,8 +235,8 @@ export function PrintDocumentModal({
                           </span>
                         )}
                       </td>
-                      <td className="border border-[#9AA8A0] py-1.5 px-2 text-center font-mono font-semibold text-[#9A3412]">
-                        {row.HanBoSung || 'Trong 05 ngày'}
+                      <td className="border border-[#9AA8A0] py-1.5 px-2 text-right font-mono font-semibold text-[#9A3412]">
+                        {row.HanBoSung ? formatDateVN(row.HanBoSung) : 'Trong 05 ngày'}
                       </td>
                     </tr>
                   ))}
@@ -256,6 +259,11 @@ export function PrintDocumentModal({
               <div className="h-16" />
               <div className="font-semibold">{officerName}</div>
             </div>
+          </div>
+
+          <div className="pt-3 border-t border-black/15 flex items-center justify-between text-[10px] text-black/50">
+            <span>Nơi nhận: Đơn vị gửi hồ sơ; Lưu Ban Thư ký HĐTS.</span>
+            <span className="uppercase tracking-widest">MẪU – DỮ LIỆU GIẢ LẬP</span>
           </div>
         </div>
       </div>

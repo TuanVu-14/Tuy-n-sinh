@@ -462,6 +462,7 @@ export function useAdmissionStore() {
     loadInitialSession(loadInitialSystemDate())
   );
   const [lockState, setLockState] = useState<LoginLockState>(loadInitialLock);
+  const [isSessionLocked, setIsSessionLocked] = useState<boolean>(false);
   const [runtimeAlerts, setRuntimeAlerts] = useState<SecurityAlertItem[]>(loadInitialRuntimeAlerts);
   const [sessionRemainingSeconds, setSessionRemainingSeconds] = useState<number>(900);
   const [isAuditTamperedDemo, setIsAuditTamperedDemo] = useState<boolean>(false);
@@ -621,11 +622,7 @@ export function useAdmissionStore() {
       const remaining = getSessionRemainingSeconds(session.lastActivityAt, now);
       setSessionRemainingSeconds(remaining);
       if (isSessionExpired(session.lastActivityAt, now)) {
-        setSession(null);
-        notify(
-          'error',
-          'Phiên làm việc đã tự động đăng xuất do hết hạn sau 15 phút không hoạt động.'
-        );
+        setIsSessionLocked(true);
       }
     }, 5000);
 
@@ -757,6 +754,7 @@ export function useAdmissionStore() {
         lastActivityAt: Date.now(),
       };
       setSession(nextSession);
+      setIsSessionLocked(false);
 
       const nextLogs = await appendAuditAsync(
         db.NHATKY,
@@ -800,6 +798,7 @@ export function useAdmissionStore() {
       setDb({ ...db, NHATKY: nextLogs });
     }
     setSession(null);
+    setIsSessionLocked(false);
   }, [currentUser, db, systemDate]);
 
   const unlockLoginForDemo = useCallback(() => {
@@ -855,14 +854,45 @@ export function useAdmissionStore() {
         'NGUOIDUNG',
         currentUser.MaND,
         'TrangThaiPhien=DangHoatDong',
-        'Hết hạn phiên tự động sau 15 phút không hoạt động (mô phỏng bảo vệ đồ án)',
+        'Hết hạn phiên tự động sau 15 phút không hoạt động (khóa màn hình chờ nhập mật khẩu)',
         tsNow
       );
       setDb({ ...db, NHATKY: nextLogs });
     }
-    setSession(null);
-    notify('error', 'Phiên làm việc đã hết hạn sau 15 phút không hoạt động. Vui lòng đăng nhập lại.');
-  }, [currentUser, db, notify, systemDate]);
+    setIsSessionLocked(true);
+    setSessionRemainingSeconds(0);
+  }, [currentUser, db, systemDate]);
+
+  const unlockSession = useCallback(
+    async (password: string): Promise<{ ok: boolean; error?: string }> => {
+      if (!currentUser || !db || !session) {
+        return { ok: false, error: 'Phiên không tồn tại.' };
+      }
+      const matched = await verifyPasswordPbkdf2(password, currentUser.MatKhauHash);
+      if (!matched) {
+        return { ok: false, error: 'Mật khẩu không chính xác.' };
+      }
+      const now = Date.now();
+      setSession({ ...session, lastActivityAt: now });
+      setSessionRemainingSeconds(900);
+      setIsSessionLocked(false);
+      const tsNow = buildSystemTimestamp(systemDate);
+      const nextLogs = await appendAuditAsync(
+        db.NHATKY,
+        currentUser.MaND,
+        'LOGIN',
+        'NGUOIDUNG',
+        currentUser.MaND,
+        'TrangThaiPhien=KhoaHetPhien',
+        `Mở khóa phiên làm việc (${currentUser.TenDangNhap})`,
+        tsNow
+      );
+      setDb({ ...db, NHATKY: nextLogs });
+      notify('success', 'Đã mở khóa phiên làm việc.');
+      return { ok: true };
+    },
+    [currentUser, db, notify, session, systemDate]
+  );
 
   const exportBackupJson = useCallback(
     async (stepUp?: StepUpAuthVerification) => {
@@ -974,11 +1004,27 @@ export function useAdmissionStore() {
       const code = item.MaNganh.trim().toUpperCase();
       const name = item.TenNganh.trim();
       if (!code || !name) return false;
-      if (db.NGANH.some((n) => n.MaNganh === code)) {
-        notify('error', `Mã ngành ${code} đã tồn tại.`);
-        return false;
-      }
+      const existing = db.NGANH.find((n) => n.MaNganh === code);
       const tsNow = buildSystemTimestamp(systemDate);
+      if (existing) {
+        const nextLogs = await appendAuditAsync(
+          db.NHATKY,
+          currentUser.MaND,
+          'UPDATE',
+          'NGANH',
+          code,
+          existing.TenNganh,
+          `${code} - ${name}`,
+          tsNow
+        );
+        setDb({
+          ...db,
+          NGANH: db.NGANH.map((n) => (n.MaNganh === code ? { MaNganh: code, TenNganh: name } : n)),
+          NHATKY: nextLogs,
+        });
+        notify('success', `Đã cập nhật ngành ${name}.`);
+        return true;
+      }
       const nextLogs = await appendAuditAsync(
         db.NHATKY,
         currentUser.MaND,
@@ -1009,11 +1055,28 @@ export function useAdmissionStore() {
     async (item: DOTTS): Promise<boolean> => {
       if (!currentUser || !db) return false;
       const code = item.MaDot.trim().toUpperCase();
-      if (!code || db.DOTTS.some((d) => d.MaDot === code)) {
-        notify('error', 'Mã đợt tuyển sinh không hợp lệ hoặc đã tồn tại.');
-        return false;
-      }
+      if (!code) return false;
+      const existing = db.DOTTS.find((d) => d.MaDot === code);
       const tsNow = buildSystemTimestamp(systemDate);
+      if (existing) {
+        const nextLogs = await appendAuditAsync(
+          db.NHATKY,
+          currentUser.MaND,
+          'UPDATE',
+          'DOTTS',
+          code,
+          `${existing.NgayBatDau} -> ${existing.NgayKetThuc} (${existing.TrangThai})`,
+          `${item.NgayBatDau} -> ${item.NgayKetThuc} (${item.TrangThai})`,
+          tsNow
+        );
+        setDb({
+          ...db,
+          DOTTS: db.DOTTS.map((d) => (d.MaDot === code ? { ...item, MaDot: code } : d)),
+          NHATKY: nextLogs,
+        });
+        notify('success', `Đã cập nhật đợt ${code}.`);
+        return true;
+      }
       const nextLogs = await appendAuditAsync(
         db.NHATKY,
         currentUser.MaND,
@@ -1064,35 +1127,33 @@ export function useAdmissionStore() {
     async (item: DONVI_ST): Promise<boolean> => {
       if (!currentUser || !db) return false;
       const code = item.MaDV.trim().toUpperCase();
-      if (!code || !item.TenDV.trim() || db.DONVI_ST.some((d) => d.MaDV === code)) {
-        notify('error', 'Mã đơn vị sơ tuyển không hợp lệ hoặc đã tồn tại.');
-        return false;
-      }
+      if (!code || !item.TenDV.trim()) return false;
+      const existing = db.DONVI_ST.find((d) => d.MaDV === code);
       const tsNow = buildSystemTimestamp(systemDate);
+      const normalized: DONVI_ST = {
+        MaDV: code,
+        TenDV: item.TenDV.trim(),
+        Tinh: item.Tinh.trim(),
+        MaTinh: item.MaTinh || 'HN',
+      };
       const nextLogs = await appendAuditAsync(
         db.NHATKY,
         currentUser.MaND,
-        'INSERT',
+        existing ? 'UPDATE' : 'INSERT',
         'DONVI_ST',
         code,
-        '',
-        `Thêm đơn vị sơ tuyển: ${item.TenDV.trim()} (${item.MaTinh})`,
+        existing ? existing.TenDV : '',
+        `${normalized.TenDV} (${normalized.MaTinh})`,
         tsNow
       );
       setDb({
         ...db,
-        DONVI_ST: [
-          ...db.DONVI_ST,
-          {
-            MaDV: code,
-            TenDV: item.TenDV.trim(),
-            Tinh: item.Tinh.trim(),
-            MaTinh: item.MaTinh || 'HN',
-          },
-        ],
+        DONVI_ST: existing
+          ? db.DONVI_ST.map((d) => (d.MaDV === code ? normalized : d))
+          : [...db.DONVI_ST, normalized],
         NHATKY: nextLogs,
       });
-      notify('success', `Đã thêm đơn vị ${item.TenDV.trim()}.`);
+      notify('success', existing ? `Đã cập nhật đơn vị ${normalized.TenDV}.` : `Đã thêm đơn vị ${normalized.TenDV}.`);
       return true;
     },
     [currentUser, db, notify, systemDate]
@@ -4022,6 +4083,7 @@ export function useAdmissionStore() {
     cutoffWorkflows,
     supplementalRequests,
     session,
+    isSessionLocked,
     sessionRemainingSeconds,
     accountExpiry,
     runtimeAlerts,
@@ -4032,6 +4094,7 @@ export function useAdmissionStore() {
     clearToast: () => setToast(null),
     login,
     logout,
+    unlockSession,
     simulateSessionExpire,
     unlockLoginForDemo,
     restoreSeedData,

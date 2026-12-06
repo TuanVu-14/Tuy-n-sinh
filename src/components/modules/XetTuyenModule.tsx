@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -16,6 +16,7 @@ import type {
   GioiTinh,
   NGUOIDUNG,
   StepUpAuthVerification,
+  SupplementalCallRequest,
   TieBreakerCriterionKey,
   VungTuyenSinh,
 } from '../../types/schema';
@@ -44,11 +45,14 @@ import {
 } from '../../utils/scoreImportEngine';
 import { StepUpAuthModal } from '../StepUpAuthModal';
 import {
+  ConfirmDialog,
   EmptyTableRow,
+  ErrorBanner,
   PageHeader,
   StatusChip,
   TabBar,
   UI,
+  formatDateVN,
 } from '../ui/AdminUi';
 
 interface XetTuyenModuleProps {
@@ -57,7 +61,10 @@ interface XetTuyenModuleProps {
   systemDate: string;
   cutoffPlans: CutoffPlan[];
   cutoffWorkflows: Record<string, CutoffApprovalWorkflow>;
+  supplementalRequests: SupplementalCallRequest[];
   permissions: RolePermissions;
+  requestedSubTab?: string | null;
+  onSubTabChange?: (sub: string) => void;
   onSaveCutoffPlan: (
     slot: 1 | 2 | 3,
     maDot: string,
@@ -94,10 +101,33 @@ interface XetTuyenModuleProps {
     maDot: string,
     secondSignerCredentials?: { username: string; password: string }
   ) => Promise<{ ok: boolean; error?: string }>;
+  onCreateSupplementalCall: (
+    maDot: string,
+    maHSList: string[],
+    lyDo: string
+  ) => Promise<boolean>;
+  onApproveSupplementalCallStep: (
+    maDeXuat: string,
+    secondSignerCredentials?: { username: string; password: string }
+  ) => Promise<{ ok: boolean; error?: string }>;
 }
 
-type XetTuyenTab = 'DIEM_CHUAN' | 'NHAP_DIEM' | 'PHE_DUYET';
-type DiscrepancyTab = 'MATCHED' | 'L1' | 'L2' | 'L3' | 'L4';
+type XetTuyenTab = 'NHAP_DIEM' | 'DOI_CHIEU' | 'DIEM_CHUAN' | 'BO_SUNG';
+type DiscrepancyCardKey = 'L2' | 'L4' | 'L3' | 'L1' | 'MATCHED';
+
+function mapSubTab(sub?: string | null): XetTuyenTab {
+  if (sub === 'nhap_diem') return 'NHAP_DIEM';
+  if (sub === 'doi_chieu') return 'DOI_CHIEU';
+  if (sub === 'bo_sung') return 'BO_SUNG';
+  return 'DIEM_CHUAN';
+}
+
+function mapTabToSub(tab: XetTuyenTab): string {
+  if (tab === 'NHAP_DIEM') return 'nhap_diem';
+  if (tab === 'DOI_CHIEU') return 'doi_chieu';
+  if (tab === 'BO_SUNG') return 'bo_sung';
+  return 'diem_chuan';
+}
 
 export function XetTuyenModule({
   db,
@@ -105,7 +135,10 @@ export function XetTuyenModule({
   systemDate,
   cutoffPlans,
   cutoffWorkflows,
+  supplementalRequests,
   permissions,
+  requestedSubTab,
+  onSubTabChange,
   onSaveCutoffPlan,
   onApproveCutoffPlan,
   onApplyScoreImport,
@@ -113,8 +146,10 @@ export function XetTuyenModule({
   onMarkProposalPrinted,
   onRecordBqpDecision,
   onConfirmPublishStep,
+  onCreateSupplementalCall,
+  onApproveSupplementalCallStep,
 }: XetTuyenModuleProps) {
-  const [activeTab, setActiveTab] = useState<XetTuyenTab>('DIEM_CHUAN');
+  const [activeTab, setActiveTab] = useState<XetTuyenTab>(() => mapSubTab(requestedSubTab));
   const [selectedDot, setSelectedDot] = useState(db.DOTTS[0]?.MaDot ?? 'DOT2026');
   const [filterNganh, setFilterNganh] = useState(db.NGANH[0]?.MaNganh ?? 'CNTT');
   const [filterVung, setFilterVung] = useState<VungTuyenSinh>('MienBac');
@@ -127,12 +162,13 @@ export function XetTuyenModule({
   const [runCounter, setRunCounter] = useState<number>(1);
   const [selectedSlot, setSelectedSlot] = useState<1 | 2 | 3>(1);
 
-  // Import state
+  // Import & Reconciliation state
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [stagedFile, setStagedFile] = useState<File | null>(null);
   const [importFileName, setImportFileName] = useState('');
   const [parsedImport, setParsedImport] = useState<ParsedImportResult | null>(null);
   const [reconciliation, setReconciliation] = useState<FourWayReconciliationResult | null>(null);
-  const [discrepancyTab, setDiscrepancyTab] = useState<DiscrepancyTab>('MATCHED');
+  const [activeCard, setActiveCard] = useState<DiscrepancyCardKey>('L2');
   const [isApplyingImport, setIsApplyingImport] = useState(false);
 
   // Approval state
@@ -143,10 +179,31 @@ export function XetTuyenModule({
   const [secondUsername, setSecondUsername] = useState('phongdaotao');
   const [secondPassword, setSecondPassword] = useState('');
   const [confirmError, setConfirmError] = useState<string | null>(null);
+  const [confirmApproveOpen, setConfirmApproveOpen] = useState(false);
+  const [confirmPublishOpen, setConfirmPublishOpen] = useState(false);
   const [pendingStepUpAction, setPendingStepUpAction] = useState<{
     summary: string;
     run: (verification: StepUpAuthVerification) => Promise<void>;
   } | null>(null);
+
+  // Supplemental (Bổ sung) state
+  const [selectedDuBiIds, setSelectedDuBiIds] = useState<string[]>([]);
+  const [supplementalReason, setSupplementalReason] = useState('Gọi bổ sung chỉ tiêu còn thiếu');
+  const [confirmSuppOpen, setConfirmSuppOpen] = useState(false);
+  const [secondApproverUser, setSecondApproverUser] = useState('lanhdao_hdts');
+  const [secondApproverPass, setSecondApproverPass] = useState('');
+  const [suppError, setSuppError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (requestedSubTab) {
+      setActiveTab(mapSubTab(requestedSubTab));
+    }
+  }, [requestedSubTab]);
+
+  const handleTabChange = (next: XetTuyenTab) => {
+    setActiveTab(next);
+    onSubTabChange?.(mapTabToSub(next));
+  };
 
   const scoreOnlyMode = useMemo(
     () => isScoreOnlyScopedRole(currentUser.MaNhom),
@@ -162,6 +219,10 @@ export function XetTuyenModule({
   const nganhMap = useMemo(
     () => new Map(db.NGANH.map((n) => [n.MaNganh, n.TenNganh])),
     [db.NGANH]
+  );
+  const tsCbMap = useMemo(
+    () => new Map(db.THISINH_CB.map((t) => [t.MaTS, t])),
+    [db.THISINH_CB]
   );
 
   const maLanChay = useMemo(() => generateRunId(selectedDot, runCounter), [selectedDot, runCounter]);
@@ -232,6 +293,11 @@ export function XetTuyenModule({
     [cutoffPlans, selectedDot]
   );
 
+  const duBiCandidates = useMemo(
+    () => db.HOSO.filter((h) => h.TrangThai === 'DU_BI'),
+    [db.HOSO]
+  );
+
   const handleAutoComputeCutoff = () => {
     setOverrides((prev) => {
       const next = { ...prev };
@@ -255,23 +321,6 @@ export function XetTuyenModule({
     setTieuChiPhuOrder(next);
   };
 
-  const handleTriggerApprove = () => {
-    if (!permissions.canApproveCutoff || isLocked) return;
-    setPendingStepUpAction({
-      summary: `Phê duyệt điểm chuẩn đợt ${selectedDot} (${maLanChay})`,
-      run: async (verification) => {
-        await onApproveCutoffPlan(
-          selectedDot,
-          currentCutoffsMap,
-          `PA ${selectedSlot} (${maLanChay})`,
-          selectedSlot,
-          verification
-        );
-      },
-    });
-  };
-
-  // Import handlers
   const handleLoadSampleImport = async (format: 'JSON' | 'CSV', tampered = false) => {
     const pkg = await buildSampleScoreImportPackage(db, selectedDot, systemDate, tampered);
     const text = format === 'JSON' ? pkg.jsonText : pkg.csvText;
@@ -287,14 +336,13 @@ export function XetTuyenModule({
     }
   };
 
-  const handleUploadImportFile = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const handleLoadStagedFile = () => {
+    if (!stagedFile) return;
     const reader = new FileReader();
     reader.onload = async () => {
       const text = typeof reader.result === 'string' ? reader.result : '';
-      setImportFileName(file.name);
-      const parsed = await parseAndVerifyScoreImportFile(text, file.name);
+      setImportFileName(stagedFile.name);
+      const parsed = await parseAndVerifyScoreImportFile(text, stagedFile.name);
       setParsedImport(parsed);
       if (parsed.ok) {
         setReconciliation(reconcileScoreAndWishlistImport(db, selectedDot, parsed.records));
@@ -302,27 +350,40 @@ export function XetTuyenModule({
         setReconciliation(null);
       }
     };
-    reader.readAsText(file);
-    e.target.value = '';
+    reader.readAsText(stagedFile);
   };
 
-  // Determine exact index where red cutoff threshold line sits (first non-admitted candidate)
-  const cutoffBreakIndex = useMemo(() => {
-    const idx = catResult.candidates.findIndex((c) => c.projectedStatus !== 'TRUNG_TUYEN');
-    return idx;
-  }, [catResult.candidates]);
+  const cutoffBreakIndex = useMemo(
+    () => catResult.candidates.findIndex((c) => c.projectedStatus !== 'TRUNG_TUYEN'),
+    [catResult.candidates]
+  );
+
+  const allDuBiSelected =
+    duBiCandidates.length > 0 && selectedDuBiIds.length === duBiCandidates.length;
+
+  const pageTitle =
+    activeTab === 'NHAP_DIEM'
+      ? 'Nhập điểm thi'
+      : activeTab === 'DOI_CHIEU'
+        ? 'Đối chiếu dữ liệu'
+        : activeTab === 'BO_SUNG'
+          ? 'Xét tuyển bổ sung'
+          : 'Tính điểm chuẩn';
+
+  const pageCnCode =
+    activeTab === 'NHAP_DIEM'
+      ? 'CN3.1–3.2'
+      : activeTab === 'DOI_CHIEU'
+        ? 'CN3.3'
+        : activeTab === 'BO_SUNG'
+          ? 'CN4.4'
+          : 'CN3.4–3.5';
 
   return (
     <div>
       <PageHeader
-        title="Xét tuyển"
-        cnCode={
-          activeTab === 'DIEM_CHUAN'
-            ? 'CN3.4'
-            : activeTab === 'NHAP_DIEM'
-              ? 'CN3.1–3.3'
-              : 'CN3.5'
-        }
+        title={pageTitle}
+        cnCode={pageCnCode}
         actions={
           <>
             {isLocked && (
@@ -331,10 +392,10 @@ export function XetTuyenModule({
                 <span>Đã khóa</span>
               </span>
             )}
-            {permissions.canApproveCutoff && !isLocked && (
+            {activeTab === 'DIEM_CHUAN' && permissions.canApproveCutoff && !isLocked && (
               <button
                 type="button"
-                onClick={handleTriggerApprove}
+                onClick={() => setConfirmApproveOpen(true)}
                 className={UI.btnPrimary}
               >
                 <ShieldCheck className="w-3.5 h-3.5" />
@@ -347,20 +408,428 @@ export function XetTuyenModule({
 
       <TabBar<XetTuyenTab>
         activeKey={activeTab}
-        onChange={setActiveTab}
+        onChange={handleTabChange}
         tabs={[
-          { key: 'DIEM_CHUAN', label: 'Điểm chuẩn' },
           { key: 'NHAP_DIEM', label: 'Nhập điểm' },
-          { key: 'PHE_DUYET', label: 'Phê duyệt' },
+          {
+            key: 'DOI_CHIEU',
+            label: 'Đối chiếu',
+            count: reconciliation
+              ? reconciliation.list1_MissingInImport.length +
+                reconciliation.list2_MissingInPreliminary.length +
+                reconciliation.list3_MajorOrComboMismatch.length +
+                reconciliation.list4_ProfileOrScoreAnomaly.length
+              : undefined,
+          },
+          { key: 'DIEM_CHUAN', label: 'Điểm chuẩn' },
+          { key: 'BO_SUNG', label: 'Bổ sung', count: duBiCandidates.length },
         ]}
       />
 
       {/* ================================================================ */}
-      {/* TAB 1: ĐIỂM CHUẨN (SCREEN 5)                                     */}
+      {/* TAB 1: NHẬP ĐIỂM (File picker + Nạp + 3 chips)                   */}
+      {/* ================================================================ */}
+      {activeTab === 'NHAP_DIEM' && (
+        <div className="space-y-4">
+          <div className={UI.filterBar}>
+            <select
+              aria-label="Đợt tuyển sinh"
+              value={selectedDot}
+              onChange={(e) => setSelectedDot(e.target.value)}
+              className={`${UI.select} font-mono`}
+            >
+              {db.DOTTS.map((d) => (
+                <option key={d.MaDot} value={d.MaDot}>
+                  {d.MaDot}
+                </option>
+              ))}
+            </select>
+
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".json,.csv"
+              aria-label="Chọn tệp điểm thi"
+              onChange={(e) => setStagedFile(e.target.files?.[0] ?? null)}
+              className="text-[13px] text-[#374151] file:mr-2.5 file:h-8 file:px-3 file:rounded-[6px] file:border file:border-[#D1D5DB] file:bg-white file:text-[13px] file:font-medium file:text-[#1F2937] file:cursor-pointer"
+            />
+
+            <button
+              type="button"
+              disabled={!stagedFile}
+              onClick={handleLoadStagedFile}
+              className={UI.btnPrimary}
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>Nạp</span>
+            </button>
+
+            <div className="ml-auto flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleLoadSampleImport('JSON', false)}
+                className={UI.btnSecondary}
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Nạp mẫu JSON</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleLoadSampleImport('CSV', false)}
+                className={UI.btnSecondary}
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Nạp mẫu CSV</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleLoadSampleImport('JSON', true)}
+                className={UI.btnDanger}
+              >
+                <span>Mẫu lỗi hash</span>
+              </button>
+            </div>
+          </div>
+
+          {parsedImport ? (
+            <div className={`${UI.card} p-5 space-y-4`}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-[14px] font-semibold text-[#1F2937]">
+                  Kết quả kiểm tra tệp:{' '}
+                  <span className="font-mono text-[#1F3D2B]">{importFileName}</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  {reconciliation && (
+                    <button
+                      type="button"
+                      onClick={() => handleTabChange('DOI_CHIEU')}
+                      className={UI.btnSecondary}
+                    >
+                      Xem đối chiếu
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={
+                      !permissions.canRunCutoffSimulation ||
+                      isLocked ||
+                      !parsedImport.ok ||
+                      !parsedImport.checksumValid ||
+                      !reconciliation ||
+                      reconciliation.matchedValid.length === 0 ||
+                      isApplyingImport
+                    }
+                    onClick={async () => {
+                      if (!parsedImport.ok || !reconciliation) return;
+                      setIsApplyingImport(true);
+                      await onApplyScoreImport(
+                        selectedDot,
+                        reconciliation.matchedValid,
+                        importFileName || 'diem_bo_gd.json',
+                        parsedImport.computedChecksum
+                      );
+                      setIsApplyingImport(false);
+                    }}
+                    className={UI.btnPrimary}
+                  >
+                    <span>{isApplyingImport ? 'Đang lưu...' : 'Lưu điểm hợp lệ'}</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* 3 Chips: Số dòng · Tổng kiểm tra · Mã băm */}
+              <div className="flex flex-wrap items-center gap-2.5">
+                <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[6px] bg-[#F3F4F6] border border-[#E5E7EB] text-[13px]">
+                  <span className="text-[#4B5563]">Số dòng:</span>
+                  <strong className="font-mono text-[#1F2937] tabular-nums">
+                    {parsedImport.records.length}
+                  </strong>
+                </span>
+
+                <span
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[6px] border text-[13px] font-semibold ${
+                    parsedImport.ok && parsedImport.checksumValid
+                      ? 'bg-[#DCFCE7] border-[#86EFAC] text-[#166534]'
+                      : 'bg-[#FEE2E2] border-[#FCA5A5] text-[#B91C1C]'
+                  }`}
+                >
+                  <span>Tổng kiểm tra:</span>
+                  <span>{parsedImport.ok && parsedImport.checksumValid ? 'Hợp lệ' : 'Không khớp'}</span>
+                </span>
+
+                <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[6px] bg-[#F9FAFB] border border-[#E5E7EB] text-[13px]">
+                  <span className="text-[#4B5563]">Mã băm:</span>
+                  <strong className="font-mono text-[12px] text-[#1F3D2B]">
+                    {parsedImport.computedChecksum
+                      ? parsedImport.computedChecksum.slice(0, 16)
+                      : '—'}
+                  </strong>
+                </span>
+              </div>
+
+              {(!parsedImport.ok || !parsedImport.checksumValid) && (
+                <ErrorBanner
+                  message={
+                    !parsedImport.ok
+                      ? (parsedImport.error ?? 'Tệp không hợp lệ.')
+                      : 'Mã băm tệp không khớp tổng kiểm tra công bố.'
+                  }
+                  onRetry={() => {
+                    setParsedImport(null);
+                    setReconciliation(null);
+                  }}
+                />
+              )}
+
+              {reconciliation && reconciliation.matchedValid.length > 0 && (
+                <div className="border border-[#E5E7EB] rounded-[6px] overflow-hidden">
+                  <div className="overflow-x-auto max-h-[380px]">
+                    <table className="w-full text-[13px] border-collapse">
+                      <thead>
+                        <tr className={UI.tableHeadRow}>
+                          <th className="py-2.5 px-3">Mã HS</th>
+                          <th className="py-2.5 px-3">Ngành / TH</th>
+                          <th className="py-2.5 px-3 text-right">Tổng 3 môn</th>
+                          <th className="py-2.5 px-3 text-right">UT quy đổi</th>
+                          <th className="py-2.5 px-3">Công thức</th>
+                          <th className="py-2.5 px-3 text-right">ĐXT</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {reconciliation.matchedValid.map((item) => (
+                          <tr key={item.row.MaHS} className={UI.tableRow}>
+                            <td className="py-2 px-3 font-mono font-medium text-[#1F3D2B]">
+                              {item.row.MaHS}
+                            </td>
+                            <td className="py-2 px-3 font-mono text-[12px]">
+                              {item.row.MaNganh} ({item.row.MaToHop})
+                            </td>
+                            <td className={`py-2 px-3 ${UI.numCell}`}>
+                              {item.diemToHop.toFixed(2)}
+                            </td>
+                            <td className={`py-2 px-3 ${UI.numCell}`}>
+                              {item.diemUuTienQuyDoi.toFixed(2)}
+                            </td>
+                            <td className="py-2 px-3 font-mono text-[12px] text-[#4B5563]">
+                              {item.formulaBranch}
+                            </td>
+                            <td className={`py-2 px-3 font-bold text-[#1F3D2B] ${UI.numCell}`}>
+                              {item.diemXetTuyen.toFixed(2)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className={`${UI.card} py-12 text-center text-[14px] text-[#4B5563]`}>
+              Chưa có dữ liệu
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ================================================================ */}
+      {/* TAB 2: ĐỐI CHIẾU (4 thẻ số bấm ra bảng)                           */}
+      {/* ================================================================ */}
+      {activeTab === 'DOI_CHIEU' && (
+        <div className="space-y-4">
+          {!reconciliation && (
+            <div className={UI.filterBar}>
+              <span className="text-[13px] text-[#4B5563]">
+                Chưa có tệp điểm thi để đối chiếu.
+              </span>
+              <button
+                type="button"
+                onClick={() => void handleLoadSampleImport('JSON', false)}
+                className={`${UI.btnPrimary} ml-auto`}
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Nạp mẫu JSON để đối chiếu</span>
+              </button>
+            </div>
+          )}
+
+          {/* 4 Clickable Number Cards */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+            {[
+              {
+                key: 'L2' as const,
+                label: 'Chưa sơ tuyển',
+                count: reconciliation?.list2_MissingInPreliminary.length ?? 0,
+              },
+              {
+                key: 'L4' as const,
+                label: 'Chưa hợp lệ',
+                count: reconciliation?.list4_ProfileOrScoreAnomaly.length ?? 0,
+              },
+              {
+                key: 'L3' as const,
+                label: 'Lệch ngành',
+                count: reconciliation?.list3_MajorOrComboMismatch.length ?? 0,
+              },
+              {
+                key: 'L1' as const,
+                label: 'Không đặt NV',
+                count: reconciliation?.list1_MissingInImport.length ?? 0,
+              },
+            ].map((card) => {
+              const selected = activeCard === card.key;
+              return (
+                <button
+                  key={card.key}
+                  type="button"
+                  onClick={() => setActiveCard(card.key)}
+                  className={`p-4 rounded-[6px] border text-left cursor-pointer ${
+                    selected
+                      ? 'bg-[#E8EFEA] border-[#1F3D2B]'
+                      : 'bg-white border-[#E5E7EB] hover:bg-[#FAFBFB]'
+                  }`}
+                >
+                  <div className="text-[13px] font-medium text-[#4B5563]">{card.label}</div>
+                  <div
+                    className={`mt-1.5 text-[24px] font-bold font-mono tabular-nums ${
+                      card.count > 0 ? 'text-[#B91C1C]' : 'text-[#1F2937]'
+                    }`}
+                  >
+                    {card.count}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          {reconciliation && (
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setActiveCard('MATCHED')}
+                className={`h-8 px-3 rounded-[6px] border text-[13px] font-medium cursor-pointer ${
+                  activeCard === 'MATCHED'
+                    ? 'bg-[#1F3D2B] border-[#1F3D2B] text-white'
+                    : 'bg-white border-[#D1D5DB] text-[#1F2937]'
+                }`}
+              >
+                Khớp hợp lệ ({reconciliation.matchedValid.length})
+              </button>
+
+              <button
+                type="button"
+                disabled={
+                  !permissions.canRunCutoffSimulation ||
+                  isLocked ||
+                  !parsedImport?.ok ||
+                  !parsedImport.checksumValid ||
+                  reconciliation.matchedValid.length === 0 ||
+                  isApplyingImport
+                }
+                onClick={async () => {
+                  if (!parsedImport?.ok) return;
+                  setIsApplyingImport(true);
+                  await onApplyScoreImport(
+                    selectedDot,
+                    reconciliation.matchedValid,
+                    importFileName || 'diem_bo_gd.json',
+                    parsedImport.computedChecksum
+                  );
+                  setIsApplyingImport(false);
+                }}
+                className={UI.btnPrimary}
+              >
+                {isApplyingImport ? 'Đang lưu...' : 'Lưu điểm hợp lệ'}
+              </button>
+            </div>
+          )}
+
+          <div className={UI.tableWrap}>
+            <div className="overflow-x-auto">
+              {!reconciliation ? (
+                <div className="py-10 text-center text-[14px] text-[#4B5563]">Chưa có dữ liệu</div>
+              ) : activeCard === 'MATCHED' ? (
+                <table className="w-full text-[13px] border-collapse">
+                  <thead>
+                    <tr className={UI.tableHeadRow}>
+                      <th className="py-2.5 px-3">Mã HS</th>
+                      <th className="py-2.5 px-3">Ngành / TH</th>
+                      <th className="py-2.5 px-3 text-right">Tổng 3 môn</th>
+                      <th className="py-2.5 px-3 text-right">UT quy đổi</th>
+                      <th className="py-2.5 px-3 text-right">ĐXT</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {reconciliation.matchedValid.length === 0 ? (
+                      <EmptyTableRow colSpan={5} />
+                    ) : (
+                      reconciliation.matchedValid.map((item) => (
+                        <tr key={item.row.MaHS} className={UI.tableRow}>
+                          <td className="py-2 px-3 font-mono font-medium text-[#1F3D2B]">
+                            {item.row.MaHS}
+                          </td>
+                          <td className="py-2 px-3 font-mono text-[12px]">
+                            {item.row.MaNganh} ({item.row.MaToHop})
+                          </td>
+                          <td className={`py-2 px-3 ${UI.numCell}`}>
+                            {item.diemToHop.toFixed(2)}
+                          </td>
+                          <td className={`py-2 px-3 ${UI.numCell}`}>
+                            {item.diemUuTienQuyDoi.toFixed(2)}
+                          </td>
+                          <td className={`py-2 px-3 font-bold text-[#1F3D2B] ${UI.numCell}`}>
+                            {item.diemXetTuyen.toFixed(2)}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              ) : (
+                <table className="w-full text-[13px] border-collapse">
+                  <thead>
+                    <tr className={UI.tableHeadRow}>
+                      <th className="py-2.5 px-3 w-36">Mã HS / SBD</th>
+                      <th className="py-2.5 px-3 w-36">Ngành / Tổ hợp</th>
+                      <th className="py-2.5 px-3">Chi tiết sai lệch</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(() => {
+                      const rows =
+                        activeCard === 'L1'
+                          ? reconciliation.list1_MissingInImport
+                          : activeCard === 'L2'
+                            ? reconciliation.list2_MissingInPreliminary
+                            : activeCard === 'L3'
+                              ? reconciliation.list3_MajorOrComboMismatch
+                              : reconciliation.list4_ProfileOrScoreAnomaly;
+                      if (rows.length === 0) return <EmptyTableRow colSpan={3} />;
+                      return rows.map((item, idx) => (
+                        <tr key={`${item.MaHS}-${idx}`} className={UI.tableRow}>
+                          <td className="py-2 px-3 font-mono font-medium text-[#1F3D2B] whitespace-nowrap">
+                            {item.MaHS}
+                          </td>
+                          <td className="py-2 px-3 font-mono text-[12px] text-[#374151] whitespace-nowrap">
+                            {item.MaNganh} ({item.MaToHop})
+                          </td>
+                          <td className="py-2 px-3 text-[#374151]">{item.chiTietLech}</td>
+                        </tr>
+                      ));
+                    })()}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ================================================================ */}
+      {/* TAB 3: ĐIỂM CHUẨN & PHÊ DUYỆT (CN3.4–3.5)                        */}
       {/* ================================================================ */}
       {activeTab === 'DIEM_CHUAN' && (
         <div className="space-y-4">
-          {/* Single-Row Filter: Ngành · Vùng · Giới tính (+ Đợt) */}
           <div className={UI.filterBar}>
             <select
               aria-label="Ngành"
@@ -408,22 +877,28 @@ export function XetTuyenModule({
               ))}
             </select>
 
-            <div className="ml-auto flex items-center gap-3 text-[13px] font-mono text-[#4B5563]">
-              <span>Chỉ tiêu: <strong className="text-[#1F2937]">{activeChiTieu.SoChiTieu}</strong></span>
-              <span>Trúng tuyển: <strong className="text-[#1F3D2B]">{catResult.trungTuyen.length}</strong></span>
-              <span>Dự bị: <strong className="text-[#6B21A8]">{catResult.duBi.length}</strong></span>
+            <div className="ml-auto flex items-center gap-3 text-[13px] font-mono text-[#374151] tabular-nums">
+              <span>
+                Chỉ tiêu: <strong className="text-[#1F2937]">{activeChiTieu.SoChiTieu}</strong>
+              </span>
+              <span>
+                Trúng tuyển:{' '}
+                <strong className="text-[#1F3D2B]">{catResult.trungTuyen.length}</strong>
+              </span>
+              <span>
+                Dự bị: <strong className="text-[#6B21A8]">{catResult.duBi.length}</strong>
+              </span>
             </div>
           </div>
 
-          {/* Left: Ranked Candidates with Red Cutoff Line | Right: Cutoff Card + 3 Plans */}
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
             {/* LEFT: Candidate Ranking Table */}
             <div className={`${UI.tableWrap} xl:col-span-7`}>
-              <div className="overflow-x-auto max-h-[560px]">
+              <div className="overflow-x-auto max-h-[540px]">
                 <table className="w-full text-[13px] border-collapse">
                   <thead>
                     <tr className={UI.tableHeadRow}>
-                      <th className="py-2.5 px-3 whitespace-nowrap">#</th>
+                      <th className="py-2.5 px-3 text-right whitespace-nowrap">#</th>
                       <th className="py-2.5 px-3 whitespace-nowrap">Mã HS</th>
                       <th className="py-2.5 px-3 whitespace-nowrap">
                         {scoreOnlyMode ? 'Tổ hợp' : 'Họ tên'}
@@ -450,7 +925,7 @@ export function XetTuyenModule({
                                 >
                                   <div className="px-3 py-1 flex items-center justify-between text-[12px] font-semibold text-[#B91C1C]">
                                     <span>Ngưỡng điểm chuẩn</span>
-                                    <span className="font-mono">
+                                    <span className="font-mono tabular-nums">
                                       {catResult.DiemChuanApDung.toFixed(2)}
                                     </span>
                                   </div>
@@ -458,20 +933,20 @@ export function XetTuyenModule({
                               </tr>
                             )}
                             <tr className={UI.tableRow}>
-                              <td className="py-2 px-3 font-mono text-[#6B7280]">{idx + 1}</td>
+                              <td className={`py-2 px-3 text-[#4B5563] ${UI.numCell}`}>{idx + 1}</td>
                               <td className="py-2 px-3 font-mono font-medium text-[#1F3D2B] whitespace-nowrap">
                                 {cand.MaHS}
                               </td>
                               <td className="py-2 px-3 text-[#1F2937] max-w-[170px] truncate">
                                 {scoreOnlyMode ? cand.ToHop : cand.HoTen}
                               </td>
-                              <td className="py-2 px-3 text-right font-mono text-[#4B5563]">
+                              <td className={`py-2 px-3 text-[#374151] ${UI.numCell}`}>
                                 {cand.diemToan.toFixed(2)}
                               </td>
-                              <td className="py-2 px-3 text-right font-mono text-[#4B5563]">
+                              <td className={`py-2 px-3 text-[#374151] ${UI.numCell}`}>
                                 {cand.thuTuNV}
                               </td>
-                              <td className="py-2 px-3 text-right font-mono font-bold text-[#1F2937]">
+                              <td className={`py-2 px-3 font-bold text-[#1F2937] ${UI.numCell}`}>
                                 {cand.DiemXetTuyen.toFixed(2)}
                               </td>
                               <td className="py-2 px-3 whitespace-nowrap">
@@ -487,13 +962,12 @@ export function XetTuyenModule({
               </div>
             </div>
 
-            {/* RIGHT: Điểm chuẩn Card + 3 Plans Side by Side */}
+            {/* RIGHT: Cutoff Card + 3 Plans */}
             <div className="xl:col-span-5 space-y-4">
-              {/* Cutoff Control Card */}
               <section className={`${UI.card} p-4 space-y-4`}>
                 <div className="flex items-center justify-between">
                   <h2 className="text-[15px] font-semibold text-[#1F2937]">Điểm chuẩn</h2>
-                  <span className="font-mono text-[12px] text-[#6B7280]">{maLanChay}</span>
+                  <span className="font-mono text-[12px] text-[#4B5563]">{maLanChay}</span>
                 </div>
 
                 <div className="flex items-end gap-2.5">
@@ -502,7 +976,7 @@ export function XetTuyenModule({
                       htmlFor="cutoff-score-input"
                       className="block text-[13px] font-medium text-[#374151] mb-1"
                     >
-                      Mức điểm *
+                      Mức điểm <span className="text-[#DC2626]">*</span>
                     </label>
                     <input
                       id="cutoff-score-input"
@@ -513,7 +987,7 @@ export function XetTuyenModule({
                       disabled={!permissions.canRunCutoffSimulation || isLocked}
                       value={catResult.DiemChuanApDung.toFixed(2)}
                       onChange={(e) => handleCutoffInput(e.target.value)}
-                      className={`${UI.input} w-full h-9 font-mono text-[16px] font-bold text-[#1F3D2B]`}
+                      className={`${UI.input} w-full h-9 text-right font-mono text-[16px] font-bold text-[#1F3D2B]`}
                     />
                   </div>
                   <button
@@ -523,7 +997,7 @@ export function XetTuyenModule({
                     className={`${UI.btnSecondary} h-9`}
                   >
                     <Calculator className="w-3.5 h-3.5" />
-                    <span>Tính điểm chuẩn</span>
+                    <span>Tính tự động</span>
                   </button>
                 </div>
 
@@ -533,9 +1007,8 @@ export function XetTuyenModule({
                   </div>
                 )}
 
-                {/* Tie-breaker Order */}
                 <div className="space-y-1.5 pt-2 border-t border-[#F3F4F6]">
-                  <div className="text-[12px] font-medium text-[#6B7280]">Thứ tự tiêu chí phụ</div>
+                  <div className="text-[12px] font-medium text-[#4B5563]">Thứ tự tiêu chí phụ</div>
                   {tieuChiPhuOrder.map((key, idx) => (
                     <div
                       key={key}
@@ -568,30 +1041,27 @@ export function XetTuyenModule({
                   ))}
                 </div>
 
-                {/* Save Plan & Lãnh đạo Approve */}
-                <div className="pt-3 border-t border-[#E5E7EB] flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <select
-                      aria-label="Phương án lưu"
-                      value={selectedSlot}
-                      onChange={(e) => setSelectedSlot(Number(e.target.value) as 1 | 2 | 3)}
-                      className={UI.select}
-                    >
-                      <option value={1}>PA 1</option>
-                      <option value={2}>PA 2</option>
-                      <option value={3}>PA 3</option>
-                    </select>
-                    <button
-                      type="button"
-                      disabled={!permissions.canRunCutoffSimulation || isLocked}
-                      onClick={() =>
-                        void onSaveCutoffPlan(selectedSlot, selectedDot, currentCutoffsMap)
-                      }
-                      className={UI.btnSecondary}
-                    >
-                      Lưu
-                    </button>
-                  </div>
+                <div className="pt-3 border-t border-[#E5E7EB] flex items-center gap-2">
+                  <select
+                    aria-label="Phương án lưu"
+                    value={selectedSlot}
+                    onChange={(e) => setSelectedSlot(Number(e.target.value) as 1 | 2 | 3)}
+                    className={UI.select}
+                  >
+                    <option value={1}>PA 1</option>
+                    <option value={2}>PA 2</option>
+                    <option value={3}>PA 3</option>
+                  </select>
+                  <button
+                    type="button"
+                    disabled={!permissions.canRunCutoffSimulation || isLocked}
+                    onClick={() =>
+                      void onSaveCutoffPlan(selectedSlot, selectedDot, currentCutoffsMap)
+                    }
+                    className={UI.btnSecondary}
+                  >
+                    Lưu phương án
+                  </button>
                 </div>
               </section>
 
@@ -616,11 +1086,11 @@ export function XetTuyenModule({
                             <span className="text-[11px] font-semibold text-[#2F6B45]">Chọn</span>
                           )}
                         </div>
-                        <div className="mt-1.5 font-mono text-[18px] font-bold text-[#1F3D2B]">
+                        <div className="mt-1.5 font-mono text-[18px] font-bold text-[#1F3D2B] tabular-nums">
                           {typeof score === 'number' ? score.toFixed(2) : '—'}
                         </div>
-                        <div className="text-[11px] text-[#6B7280] mt-0.5 truncate">
-                          {plan ? plan.createdAt : 'Chưa lưu'}
+                        <div className="text-[11px] text-[#4B5563] mt-0.5 truncate font-mono">
+                          {plan ? formatDateVN(plan.createdAt, true) : 'Chưa lưu'}
                         </div>
                       </div>
 
@@ -657,369 +1127,333 @@ export function XetTuyenModule({
               </section>
             </div>
           </div>
-        </div>
-      )}
 
-      {/* ================================================================ */}
-      {/* TAB 2: NHẬP ĐIỂM & ĐỐI CHIẾU (CN3.1–3.3)                         */}
-      {/* ================================================================ */}
-      {activeTab === 'NHAP_DIEM' && (
-        <div className="space-y-4">
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".json,.csv"
-            onChange={handleUploadImportFile}
-            className="hidden"
-          />
-          <div className={UI.filterBar}>
-            <button
-              type="button"
-              onClick={() => void handleLoadSampleImport('JSON', false)}
-              className={UI.btnSecondary}
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>Mẫu JSON</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleLoadSampleImport('CSV', false)}
-              className={UI.btnSecondary}
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>Mẫu CSV</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleLoadSampleImport('JSON', true)}
-              className={UI.btnDanger}
-            >
-              <span>Mẫu lỗi hash</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              className={UI.btnSecondary}
-            >
-              <Upload className="w-3.5 h-3.5" />
-              <span>Tải tệp</span>
-            </button>
+          {/* Phê duyệt & Công bố Workflow Strip (CN3.5) */}
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 pt-2">
+            <section className={`${UI.card} p-4 space-y-2.5`}>
+              <div className="flex items-center justify-between">
+                <h3 className="text-[14px] font-semibold text-[#1F2937]">1. Văn bản đề nghị</h3>
+                {workflow.proposalPrintedAt && (
+                  <span className="text-[12px] font-semibold text-[#166534]">Đã in</span>
+                )}
+              </div>
+              <div className="text-[12px] text-[#4B5563]">
+                Phương án:{' '}
+                <strong className="text-[#1F2937]">
+                  {workflow.selectedPlanLabel ?? 'Chưa chọn'}
+                </strong>
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={proposalNoInput}
+                  onChange={(e) => setProposalNoInput(e.target.value)}
+                  placeholder="Số tờ trình *"
+                  className={`${UI.input} flex-1 font-mono`}
+                />
+                <button
+                  type="button"
+                  disabled={!workflow.selectedPlanSlot}
+                  onClick={async () => {
+                    await onMarkProposalPrinted(selectedDot, proposalNoInput);
+                    setShowProposalModal(true);
+                  }}
+                  className={UI.btnSecondary}
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>In</span>
+                </button>
+              </div>
+            </section>
 
-            {parsedImport && (
-              <span
-                className={`px-2 py-0.5 rounded-[4px] text-[12px] font-semibold ${
-                  parsedImport.ok && parsedImport.checksumValid
-                    ? 'bg-[#DCFCE7] text-[#166534]'
-                    : 'bg-[#FEE2E2] text-[#B91C1C]'
-                }`}
-              >
-                {parsedImport.ok && parsedImport.checksumValid
-                  ? `Hợp lệ (${parsedImport.records.length})`
-                  : 'Sai tổng kiểm tra'}
-              </span>
-            )}
+            <section className={`${UI.card} p-4 space-y-2.5`}>
+              <div className="flex items-center justify-between">
+                <h3 className="text-[14px] font-semibold text-[#1F2937]">2. Quyết định BQP</h3>
+                {workflow.bqpDecisionNumber && (
+                  <span className="font-mono text-[12px] font-semibold text-[#166534]">
+                    {workflow.bqpDecisionNumber}
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={bqpNumberInput}
+                  onChange={(e) => setBqpNumberInput(e.target.value)}
+                  placeholder="Số QĐ *"
+                  disabled={isLocked}
+                  className={`${UI.input} flex-1 font-mono`}
+                />
+                <input
+                  type="date"
+                  value={bqpDateInput}
+                  onChange={(e) => setBqpDateInput(e.target.value)}
+                  disabled={isLocked}
+                  className={`${UI.input} w-36 font-mono`}
+                />
+                <button
+                  type="button"
+                  disabled={isLocked || !workflow.proposalPrintedAt}
+                  onClick={() => void onRecordBqpDecision(selectedDot, bqpNumberInput, bqpDateInput)}
+                  className={UI.btnPrimary}
+                >
+                  Lưu
+                </button>
+              </div>
+            </section>
 
-            <button
-              type="button"
-              disabled={
-                !permissions.canRunCutoffSimulation ||
-                isLocked ||
-                !parsedImport?.ok ||
-                !parsedImport.checksumValid ||
-                !reconciliation ||
-                reconciliation.matchedValid.length === 0 ||
-                isApplyingImport
-              }
-              onClick={async () => {
-                if (!parsedImport?.ok || !reconciliation) return;
-                setIsApplyingImport(true);
-                await onApplyScoreImport(
-                  selectedDot,
-                  reconciliation.matchedValid,
-                  importFileName || 'diem_bo_gd.json',
-                  parsedImport.computedChecksum
-                );
-                setIsApplyingImport(false);
-              }}
-              className={`${UI.btnPrimary} ml-auto`}
-            >
-              <span>{isApplyingImport ? 'Đang lưu...' : 'Lưu điểm'}</span>
-            </button>
-          </div>
+            <section className={`${UI.card} p-4 space-y-2.5`}>
+              <div className="flex items-center justify-between">
+                <h3 className="text-[14px] font-semibold text-[#1F2937]">3. Công bố &amp; Khóa</h3>
+                {isLocked && (
+                  <span className="inline-flex items-center gap-1 text-[12px] font-semibold text-[#166534]">
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>Đã khóa</span>
+                  </span>
+                )}
+              </div>
 
-          {reconciliation ? (
-            <>
-              <TabBar<DiscrepancyTab>
-                activeKey={discrepancyTab}
-                onChange={setDiscrepancyTab}
-                tabs={[
-                  { key: 'MATCHED', label: 'Hợp lệ', count: reconciliation.matchedValid.length },
-                  { key: 'L1', label: 'Thiếu tệp', count: reconciliation.list1_MissingInImport.length },
-                  { key: 'L2', label: 'Thiếu sơ tuyển', count: reconciliation.list2_MissingInPreliminary.length },
-                  { key: 'L3', label: 'Lệch ngành/TH', count: reconciliation.list3_MajorOrComboMismatch.length },
-                  { key: 'L4', label: 'Bất thường', count: reconciliation.list4_ProfileOrScoreAnomaly.length },
-                ]}
-              />
-
-              <div className={UI.tableWrap}>
-                <div className="overflow-x-auto">
-                  {discrepancyTab === 'MATCHED' ? (
-                    <table className="w-full text-[13px] border-collapse">
-                      <thead>
-                        <tr className={UI.tableHeadRow}>
-                          <th className="py-2.5 px-3">Mã HS</th>
-                          <th className="py-2.5 px-3">Ngành / TH</th>
-                          <th className="py-2.5 px-3 text-right">Tổng 3 môn</th>
-                          <th className="py-2.5 px-3 text-right">UT quy đổi</th>
-                          <th className="py-2.5 px-3">Công thức</th>
-                          <th className="py-2.5 px-3 text-right">ĐXT</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {reconciliation.matchedValid.length === 0 ? (
-                          <EmptyTableRow colSpan={6} />
-                        ) : (
-                          reconciliation.matchedValid.map((item) => (
-                            <tr key={item.row.MaHS} className={UI.tableRow}>
-                              <td className="py-2 px-3 font-mono font-medium text-[#1F3D2B]">
-                                {item.row.MaHS}
-                              </td>
-                              <td className="py-2 px-3 font-mono text-[12px]">
-                                {item.row.MaNganh} ({item.row.MaToHop})
-                              </td>
-                              <td className="py-2 px-3 text-right font-mono">
-                                {item.diemToHop.toFixed(2)}
-                              </td>
-                              <td className="py-2 px-3 text-right font-mono">
-                                {item.diemUuTienQuyDoi.toFixed(2)}
-                              </td>
-                              <td className="py-2 px-3 font-mono text-[12px] text-[#4B5563]">
-                                {item.formulaBranch}
-                              </td>
-                              <td className="py-2 px-3 text-right font-mono font-bold text-[#1F3D2B]">
-                                {item.diemXetTuyen.toFixed(2)}
-                              </td>
-                            </tr>
-                          ))
-                        )}
-                      </tbody>
-                    </table>
-                  ) : (
-                    <table className="w-full text-[13px] border-collapse">
-                      <thead>
-                        <tr className={UI.tableHeadRow}>
-                          <th className="py-2.5 px-3">Mã HS / SBD</th>
-                          <th className="py-2.5 px-3">Chi tiết lệch</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {(discrepancyTab === 'L1'
-                          ? reconciliation.list1_MissingInImport
-                          : discrepancyTab === 'L2'
-                            ? reconciliation.list2_MissingInPreliminary
-                            : discrepancyTab === 'L3'
-                              ? reconciliation.list3_MajorOrComboMismatch
-                              : reconciliation.list4_ProfileOrScoreAnomaly
-                        ).map((item, idx) => (
-                          <tr key={`${item.MaHS}-${idx}`} className={UI.tableRow}>
-                            <td className="py-2 px-3 font-mono font-medium text-[#1F3D2B] whitespace-nowrap">
-                              {item.MaHS}
-                            </td>
-                            <td className="py-2 px-3 text-[#4B5563]">
-                              {item.MaNganh} ({item.MaToHop}) — {item.chiTietLech}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  )}
+              <div className="text-[12px] text-[#4B5563] space-y-1">
+                <div>
+                  XN 1:{' '}
+                  <strong className="text-[#1F2937]">
+                    {workflow.publishConfirm1 ? workflow.publishConfirm1.HoTen : 'Chưa có'}
+                  </strong>
+                </div>
+                <div>
+                  XN 2:{' '}
+                  <strong className="text-[#1F2937]">
+                    {workflow.publishConfirm2 ? workflow.publishConfirm2.HoTen : 'Chưa có'}
+                  </strong>
                 </div>
               </div>
-            </>
-          ) : (
-            <div className={`${UI.card} py-10 text-center text-[14px] text-[#6B7280]`}>
-              Chưa có dữ liệu
-            </div>
-          )}
-        </div>
-      )}
 
-      {/* ================================================================ */}
-      {/* TAB 3: PHÊ DUYỆT & CÔNG BỐ (CN3.5)                               */}
-      {/* ================================================================ */}
-      {activeTab === 'PHE_DUYET' && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          {/* Step 1 & 2 */}
-          <section className={`${UI.card} p-4 space-y-3`}>
-            <div className="flex items-center justify-between">
-              <h2 className="text-[15px] font-semibold text-[#1F2937]">1. Đề nghị phê duyệt</h2>
-              {workflow.proposalPrintedAt && (
-                <span className="text-[12px] font-medium text-[#166534]">Đã in</span>
-              )}
-            </div>
-            <div className="text-[13px] text-[#4B5563]">
-              Phương án chọn:{' '}
-              <strong className="text-[#1F2937]">
-                {workflow.selectedPlanLabel ?? 'Chưa chọn'}
-              </strong>
-            </div>
-            <div className="flex items-center gap-2">
-              <input
-                type="text"
-                value={proposalNoInput}
-                onChange={(e) => setProposalNoInput(e.target.value)}
-                placeholder="Số tờ trình *"
-                className={`${UI.input} flex-1 font-mono`}
-              />
-              <button
-                type="button"
-                disabled={!workflow.selectedPlanSlot}
-                onClick={async () => {
-                  await onMarkProposalPrinted(selectedDot, proposalNoInput);
-                  setShowProposalModal(true);
-                }}
-                className={UI.btnSecondary}
-              >
-                <Printer className="w-3.5 h-3.5" />
-                <span>In</span>
-              </button>
-            </div>
-          </section>
+              {confirmError && <ErrorBanner message={confirmError} />}
 
-          {/* Step 3 */}
-          <section className={`${UI.card} p-4 space-y-3`}>
-            <div className="flex items-center justify-between">
-              <h2 className="text-[15px] font-semibold text-[#1F2937]">2. Quyết định BQP</h2>
-              {workflow.bqpDecisionNumber && (
-                <span className="font-mono text-[12px] font-semibold text-[#166534]">
-                  {workflow.bqpDecisionNumber}
-                </span>
-              )}
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <input
-                type="text"
-                value={bqpNumberInput}
-                onChange={(e) => setBqpNumberInput(e.target.value)}
-                placeholder="Số quyết định *"
-                disabled={isLocked}
-                className={`${UI.input} flex-1 font-mono`}
-              />
-              <input
-                type="date"
-                value={bqpDateInput}
-                onChange={(e) => setBqpDateInput(e.target.value)}
-                disabled={isLocked}
-                className={`${UI.input} font-mono`}
-              />
-              <button
-                type="button"
-                disabled={isLocked || !workflow.proposalPrintedAt}
-                onClick={() => void onRecordBqpDecision(selectedDot, bqpNumberInput, bqpDateInput)}
-                className={UI.btnPrimary}
-              >
-                Lưu
-              </button>
-            </div>
-          </section>
-
-          {/* Step 4: Dual Approval & Lock */}
-          <section className={`${UI.card} p-4 space-y-3 lg:col-span-2`}>
-            <div className="flex items-center justify-between">
-              <h2 className="text-[15px] font-semibold text-[#1F2937]">
-                3. Công bố &amp; Khóa dữ liệu
-              </h2>
-              {isLocked && (
-                <span className="inline-flex items-center gap-1 text-[12px] font-semibold text-[#166534]">
-                  <CheckCircle2 className="w-4 h-4" />
-                  <span>Đã công bố</span>
-                </span>
-              )}
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-[13px]">
-              <div className="p-3 bg-[#F9FAFB] border border-[#E5E7EB] rounded-[6px]">
-                <div className="text-[#6B7280] text-[12px]">Xác nhận 1</div>
-                <div className="font-medium text-[#1F2937] mt-0.5">
-                  {workflow.publishConfirm1
-                    ? `${workflow.publishConfirm1.HoTen} (${workflow.publishConfirm1.ThoiGian})`
-                    : 'Chưa xác nhận'}
-                </div>
-              </div>
-              <div className="p-3 bg-[#F9FAFB] border border-[#E5E7EB] rounded-[6px]">
-                <div className="text-[#6B7280] text-[12px]">Xác nhận 2</div>
-                <div className="font-medium text-[#1F2937] mt-0.5">
-                  {workflow.publishConfirm2
-                    ? `${workflow.publishConfirm2.HoTen} (${workflow.publishConfirm2.ThoiGian})`
-                    : 'Chưa xác nhận'}
-                </div>
-              </div>
-            </div>
-
-            {confirmError && (
-              <div className="text-[13px] text-[#B91C1C] font-medium">{confirmError}</div>
-            )}
-
-            {!isLocked && workflow.bqpDecisionNumber && (
-              <div className="flex flex-wrap items-center gap-2 pt-2">
-                {!workflow.publishConfirm1 ? (
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      setConfirmError(null);
-                      const res = await onConfirmPublishStep(selectedDot);
-                      if (!res.ok && res.error) setConfirmError(res.error);
-                    }}
-                    className={UI.btnPrimary}
-                  >
-                    Xác nhận 1
-                  </button>
-                ) : (
-                  <>
-                    <select
-                      aria-label="Cán bộ xác nhận 2"
-                      value={secondUsername}
-                      onChange={(e) => setSecondUsername(e.target.value)}
-                      className={UI.select}
-                    >
-                      {db.NGUOIDUNG.filter(
-                        (u) => u.MaND !== workflow.publishConfirm1?.MaND
-                      ).map((u) => (
-                        <option key={u.MaND} value={u.TenDangNhap}>
-                          {u.TenDangNhap} — {u.HoTen}
-                        </option>
-                      ))}
-                    </select>
-                    <input
-                      type="password"
-                      value={secondPassword}
-                      onChange={(e) => setSecondPassword(e.target.value)}
-                      placeholder="Mật khẩu *"
-                      className={`${UI.input} w-44`}
-                    />
+              {!isLocked && workflow.bqpDecisionNumber && (
+                <div className="flex flex-wrap items-center gap-2">
+                  {!workflow.publishConfirm1 ? (
                     <button
                       type="button"
                       onClick={async () => {
                         setConfirmError(null);
-                        const res = await onConfirmPublishStep(selectedDot, {
-                          username: secondUsername,
-                          password: secondPassword,
-                        });
-                        if (!res.ok && res.error) {
-                          setConfirmError(res.error);
-                        } else {
-                          setSecondPassword('');
-                        }
+                        const res = await onConfirmPublishStep(selectedDot);
+                        if (!res.ok && res.error) setConfirmError(res.error);
                       }}
                       className={UI.btnPrimary}
                     >
-                      Xác nhận 2 &amp; Công bố
+                      Xác nhận 1
                     </button>
-                  </>
-                )}
+                  ) : (
+                    <>
+                      <select
+                        aria-label="Cán bộ xác nhận 2"
+                        value={secondUsername}
+                        onChange={(e) => setSecondUsername(e.target.value)}
+                        className={`${UI.select} flex-1`}
+                      >
+                        {db.NGUOIDUNG.filter(
+                          (u) => u.MaND !== workflow.publishConfirm1?.MaND
+                        ).map((u) => (
+                          <option key={u.MaND} value={u.TenDangNhap}>
+                            {u.TenDangNhap}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        type="password"
+                        value={secondPassword}
+                        onChange={(e) => setSecondPassword(e.target.value)}
+                        placeholder="Mật khẩu *"
+                        className={`${UI.input} w-28`}
+                      />
+                      <button
+                        type="button"
+                        disabled={!secondPassword}
+                        onClick={() => setConfirmPublishOpen(true)}
+                        className={UI.btnPrimary}
+                      >
+                        Công bố
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+            </section>
+          </div>
+        </div>
+      )}
+
+      {/* ================================================================ */}
+      {/* TAB 4: BỔ SUNG (Bảng chọn nhiều dòng + nút Duyệt)                */}
+      {/* ================================================================ */}
+      {activeTab === 'BO_SUNG' && (
+        <div className="space-y-4">
+          <div className={UI.filterBar}>
+            <input
+              type="text"
+              value={supplementalReason}
+              onChange={(e) => setSupplementalReason(e.target.value)}
+              placeholder="Lý do gọi bổ sung *"
+              className={`${UI.input} flex-1 min-w-[220px]`}
+            />
+            <button
+              type="button"
+              disabled={selectedDuBiIds.length === 0 || !supplementalReason.trim()}
+              onClick={() => setConfirmSuppOpen(true)}
+              className={UI.btnPrimary}
+            >
+              <span>Duyệt ({selectedDuBiIds.length})</span>
+            </button>
+          </div>
+
+          <div className={UI.tableWrap}>
+            <div className="overflow-x-auto">
+              <table className="w-full text-[13px] border-collapse">
+                <thead>
+                  <tr className={UI.tableHeadRow}>
+                    <th className="py-2.5 px-3 w-10">
+                      <input
+                        type="checkbox"
+                        aria-label="Chọn tất cả dự bị"
+                        checked={allDuBiSelected}
+                        onChange={() =>
+                          setSelectedDuBiIds(
+                            allDuBiSelected ? [] : duBiCandidates.map((h) => h.MaHS)
+                          )
+                        }
+                        className="w-4 h-4 accent-[#1F3D2B]"
+                      />
+                    </th>
+                    <th className="py-2.5 px-3">Mã HS</th>
+                    <th className="py-2.5 px-3">{scoreOnlyMode ? 'Mã TS' : 'Họ tên'}</th>
+                    <th className="py-2.5 px-3">Ngành</th>
+                    <th className="py-2.5 px-3 text-right">ĐXT</th>
+                    <th className="py-2.5 px-3 text-right">Ngày nhận</th>
+                    <th className="py-2.5 px-3">Trạng thái</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {duBiCandidates.length === 0 ? (
+                    <EmptyTableRow colSpan={7} />
+                  ) : (
+                    duBiCandidates.map((h) => {
+                      const ts = tsCbMap.get(h.MaTS);
+                      const checked = selectedDuBiIds.includes(h.MaHS);
+                      return (
+                        <tr key={h.MaHS} className={UI.tableRow}>
+                          <td className="py-2 px-3">
+                            <input
+                              type="checkbox"
+                              aria-label={`Chọn ${h.MaHS}`}
+                              checked={checked}
+                              onChange={() =>
+                                setSelectedDuBiIds((prev) =>
+                                  checked ? prev.filter((id) => id !== h.MaHS) : [...prev, h.MaHS]
+                                )
+                              }
+                              className="w-4 h-4 accent-[#1F3D2B]"
+                            />
+                          </td>
+                          <td className="py-2 px-3 font-mono font-medium text-[#1F3D2B]">
+                            {h.MaHS}
+                          </td>
+                          <td className="py-2 px-3">
+                            {scoreOnlyMode ? h.MaTS : (ts?.HoTen ?? h.MaTS)}
+                          </td>
+                          <td className="py-2 px-3">{h.MaNganh}</td>
+                          <td className={`py-2 px-3 font-semibold ${UI.numCell}`}>
+                            {h.DiemXetTuyen.toFixed(2)}
+                          </td>
+                          <td className={`py-2 px-3 text-[#4B5563] ${UI.numCell}`}>
+                            {formatDateVN(h.NgayNhan)}
+                          </td>
+                          <td className="py-2 px-3">
+                            <StatusChip status={h.TrangThai} compact />
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {supplementalRequests.length > 0 && (
+            <div className={`${UI.tableWrap} p-4 space-y-3`}>
+              <div className="font-semibold text-[14px] text-[#1F2937]">
+                Đề xuất gọi bổ sung chờ xác nhận
               </div>
-            )}
-          </section>
+              {suppError && <ErrorBanner message={suppError} onRetry={() => setSuppError(null)} />}
+              {supplementalRequests.map((req) => (
+                <div
+                  key={req.MaDeXuat}
+                  className="p-3 border border-[#E5E7EB] rounded-[6px] flex flex-wrap items-center justify-between gap-2 text-[13px]"
+                >
+                  <div>
+                    <span className="font-mono font-semibold text-[#1F3D2B]">{req.MaDeXuat}</span> ·{' '}
+                    <span className="font-mono tabular-nums">{req.DanhSachMaHS.length} HS</span> ·{' '}
+                    <span className="text-[#4B5563]">{req.TrangThai}</span>
+                  </div>
+                  {req.TrangThai !== 'DA_DUYET' && (
+                    <div className="flex items-center gap-2">
+                      {!req.approver1 ? (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const res = await onApproveSupplementalCallStep(req.MaDeXuat);
+                            if (!res.ok && res.error) setSuppError(res.error);
+                          }}
+                          className={UI.btnPrimary}
+                        >
+                          Duyệt 1
+                        </button>
+                      ) : (
+                        <>
+                          <select
+                            aria-label="Cán bộ duyệt 2"
+                            value={secondApproverUser}
+                            onChange={(e) => setSecondApproverUser(e.target.value)}
+                            className={UI.select}
+                          >
+                            {db.NGUOIDUNG.filter((u) => u.MaND !== req.approver1?.MaND).map((u) => (
+                              <option key={u.MaND} value={u.TenDangNhap}>
+                                {u.TenDangNhap}
+                              </option>
+                            ))}
+                          </select>
+                          <input
+                            type="password"
+                            value={secondApproverPass}
+                            onChange={(e) => setSecondApproverPass(e.target.value)}
+                            placeholder="Mật khẩu *"
+                            className={`${UI.input} w-36`}
+                          />
+                          <button
+                            type="button"
+                            disabled={!secondApproverPass}
+                            onClick={async () => {
+                              setSuppError(null);
+                              const res = await onApproveSupplementalCallStep(req.MaDeXuat, {
+                                username: secondApproverUser,
+                                password: secondApproverPass,
+                              });
+                              if (!res.ok && res.error) setSuppError(res.error);
+                              else setSecondApproverPass('');
+                            }}
+                            className={UI.btnPrimary}
+                          >
+                            Duyệt 2
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
@@ -1030,11 +1464,7 @@ export function XetTuyenModule({
             <div className="px-4 py-3 border-b border-[#E5E7EB] flex items-center justify-between no-print">
               <span className="font-semibold text-[15px]">Văn bản đề nghị duyệt điểm chuẩn</span>
               <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => window.print()}
-                  className={UI.btnPrimary}
-                >
+                <button type="button" onClick={() => window.print()} className={UI.btnPrimary}>
                   <Printer className="w-3.5 h-3.5" />
                   <span>In</span>
                 </button>
@@ -1058,7 +1488,9 @@ export function XetTuyenModule({
                   <div className="text-center">
                     <div className="font-bold">CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM</div>
                     <div className="font-bold underline">Độc lập - Tự do - Hạnh phúc</div>
-                    <div className="italic">Hà Nội, ngày {systemDate}</div>
+                    <div className="italic">
+                      Hà Nội, ngày {formatDateVN(systemDate).replace(/(\d{2})\/(\d{2})\/(\d{4})/, '$1 tháng $2 năm $3')}
+                    </div>
                   </div>
                 </div>
                 <h2 className="text-center font-bold text-[15px] pt-2">
@@ -1070,8 +1502,8 @@ export function XetTuyenModule({
                       <th className="border border-black p-1.5">Ngành</th>
                       <th className="border border-black p-1.5">Vùng</th>
                       <th className="border border-black p-1.5">Giới tính</th>
-                      <th className="border border-black p-1.5">Chỉ tiêu</th>
-                      <th className="border border-black p-1.5">Điểm chuẩn</th>
+                      <th className="border border-black p-1.5 text-right">Chỉ tiêu</th>
+                      <th className="border border-black p-1.5 text-right">Điểm chuẩn</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1082,26 +1514,93 @@ export function XetTuyenModule({
                         </td>
                         <td className="border border-black p-1.5">{LABELS_VUNG[r.MaVung]}</td>
                         <td className="border border-black p-1.5">{LABELS_GIOITINH[r.GioiTinh]}</td>
-                        <td className="border border-black p-1.5 text-center">{r.SoChiTieu}</td>
-                        <td className="border border-black p-1.5 text-center font-bold">
+                        <td className="border border-black p-1.5 text-right font-mono">
+                          {r.SoChiTieu}
+                        </td>
+                        <td className="border border-black p-1.5 text-right font-mono font-bold">
                           {r.DiemChuanDeXuat.toFixed(2)}
                         </td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
-                <div className="flex justify-end pt-6">
-                  <div className="text-center text-[13px] w-60">
+                <div className="flex justify-between pt-6 text-[13px]">
+                  <div className="text-[12px] w-60">
+                    <div className="font-bold italic">Nơi nhận:</div>
+                    <div>- Ban Tuyển sinh Quân sự BQP;</div>
+                    <div>- Ban Giám đốc Học viện;</div>
+                    <div>- Lưu: VT, Phòng Đào tạo.</div>
+                  </div>
+                  <div className="text-center w-64">
                     <div className="font-bold">CHỦ TỊCH HỘI ĐỒNG TUYỂN SINH</div>
                     <div className="italic">(Ký, ghi rõ họ tên và đóng dấu)</div>
                     <div className="pt-12 font-bold">{currentUser.HoTen}</div>
                   </div>
+                </div>
+                <div className="pt-6 border-t border-black/20 text-center text-[11px] text-black/45 tracking-widest">
+                  MẪU – DỮ LIỆU GIẢ LẬP
                 </div>
               </div>
             </div>
           </div>
         </div>
       )}
+
+      {/* Confirm Dialogs */}
+      <ConfirmDialog
+        open={confirmApproveOpen}
+        title="Phê duyệt điểm chuẩn?"
+        message={`Xác nhận phê duyệt điểm chuẩn đợt ${selectedDot} (${maLanChay}) và chuyển sang bước xác thực lần hai.`}
+        onCancel={() => setConfirmApproveOpen(false)}
+        onConfirm={() => {
+          setConfirmApproveOpen(false);
+          setPendingStepUpAction({
+            summary: `Phê duyệt điểm chuẩn đợt ${selectedDot} (${maLanChay})`,
+            run: async (verification) => {
+              await onApproveCutoffPlan(
+                selectedDot,
+                currentCutoffsMap,
+                `PA ${selectedSlot} (${maLanChay})`,
+                selectedSlot,
+                verification
+              );
+            },
+          });
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirmPublishOpen}
+        title="Công bố và khóa dữ liệu điểm chuẩn?"
+        message="Sau khi xác nhận lần hai, dữ liệu điểm chuẩn đợt này sẽ bị khóa và công bố ra cổng tra cứu."
+        onCancel={() => setConfirmPublishOpen(false)}
+        onConfirm={async () => {
+          setConfirmPublishOpen(false);
+          setConfirmError(null);
+          const res = await onConfirmPublishStep(selectedDot, {
+            username: secondUsername,
+            password: secondPassword,
+          });
+          if (!res.ok && res.error) setConfirmError(res.error);
+          else setSecondPassword('');
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirmSuppOpen}
+        title={`Tạo đề xuất gọi bổ sung (${selectedDuBiIds.length} thí sinh)?`}
+        message={supplementalReason}
+        onCancel={() => setConfirmSuppOpen(false)}
+        onConfirm={async () => {
+          setConfirmSuppOpen(false);
+          const ok = await onCreateSupplementalCall(
+            selectedDot,
+            selectedDuBiIds,
+            supplementalReason
+          );
+          if (ok) setSelectedDuBiIds([]);
+        }}
+      />
 
       {pendingStepUpAction && (
         <StepUpAuthModal

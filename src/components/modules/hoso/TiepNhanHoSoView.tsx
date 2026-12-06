@@ -20,7 +20,7 @@ import {
   validateBatchDispatchCount,
 } from '../../../utils/intakeValidation';
 import { hmacSha256Hex } from '../../../utils/crypto';
-import { EmptyTableRow, StatusChip, TabBar, UI } from '../../ui/AdminUi';
+import { EmptyTableRow, ErrorBanner, FieldError, StatusChip, TabBar, UI } from '../../ui/AdminUi';
 import { PrintDocumentModal, type PrintDocumentType } from './PrintDocumentModal';
 
 interface TiepNhanHoSoViewProps {
@@ -83,6 +83,7 @@ export function TiepNhanHoSoView({
     requiredDocs.map((d) => d.id)
   );
   const [ghiChu, setGhiChu] = useState('');
+  const [touched, setTouched] = useState<Record<string, boolean>>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -215,8 +216,29 @@ export function TiepNhanHoSoView({
     );
   };
 
+  const fieldErrors = useMemo(() => {
+    const cleanCccd = cccd.replace(/\s+/g, '');
+    const scoreNum = parseFloat(diemXetTuyen);
+    return {
+      hoTen: !hoTen.trim() ? 'Vui lòng nhập họ tên thí sinh.' : null,
+      cccd: !cleanCccd
+        ? 'Vui lòng nhập số CCCD.'
+        : !/^\d{12}$/.test(cleanCccd)
+          ? 'Số CCCD phải gồm đúng 12 chữ số.'
+          : null,
+      ngaySinh: !ngaySinh ? 'Vui lòng chọn ngày sinh.' : null,
+      diemXetTuyen:
+        !Number.isFinite(scoreNum) || scoreNum < 0 || scoreNum > 30
+          ? 'Điểm xét tuyển phải từ 0.00 đến 30.00.'
+          : null,
+      diaChi: !diaChi.trim() ? 'Vui lòng nhập địa chỉ.' : null,
+    };
+  }, [cccd, diaChi, diemXetTuyen, hoTen, ngaySinh]);
+
   const handleSingleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setTouched({ hoTen: true, cccd: true, ngaySinh: true, diemXetTuyen: true, diaChi: true });
+    if (!liveEval.canAccept) return;
     setSubmitError(null);
     setIsSubmitting(true);
     try {
@@ -231,6 +253,7 @@ export function TiepNhanHoSoView({
         setCccd('');
         setDiaChi('');
         setGhiChu('');
+        setTouched({});
         setSucKhoeDat(true);
         setLyLichDat(true);
         setCheckedDocIds(requiredDocs.map((d) => d.id));
@@ -350,14 +373,9 @@ export function TiepNhanHoSoView({
       />
 
       {inputMode === 'SINGLE' ? (
-        <form onSubmit={handleSingleSubmit} className={`${UI.card} p-5 space-y-5`}>
+        <form onSubmit={handleSingleSubmit} noValidate className={`${UI.card} p-5 space-y-5`}>
           {submitError && (
-            <div
-              role="alert"
-              className="p-2.5 rounded-[6px] bg-[#FEF2F2] border border-[#FECACA] text-[13px] text-[#991B1B]"
-            >
-              {submitError}
-            </div>
+            <ErrorBanner message={submitError} onRetry={() => setSubmitError(null)} />
           )}
 
           {/* 2-Column Form */}
@@ -373,9 +391,12 @@ export function TiepNhanHoSoView({
                 disabled={!canReceive}
                 value={hoTen}
                 onChange={(e) => setHoTen(e.target.value)}
+                onBlur={() => setTouched((t) => ({ ...t, hoTen: true }))}
                 placeholder="Nguyễn Văn A"
-                className={`${UI.input} w-full`}
+                aria-invalid={Boolean(touched.hoTen && fieldErrors.hoTen)}
+                className={`${touched.hoTen && fieldErrors.hoTen ? UI.inputError : UI.input} w-full`}
               />
+              {touched.hoTen && <FieldError message={fieldErrors.hoTen} />}
             </div>
 
             <div>
@@ -389,10 +410,13 @@ export function TiepNhanHoSoView({
                 disabled={!canReceive}
                 value={cccd}
                 onChange={(e) => setCccd(e.target.value)}
+                onBlur={() => setTouched((t) => ({ ...t, cccd: true }))}
                 placeholder="001208xxxxxx"
                 maxLength={12}
-                className={`${UI.input} w-full font-mono`}
+                aria-invalid={Boolean(touched.cccd && fieldErrors.cccd)}
+                className={`${touched.cccd && fieldErrors.cccd ? UI.inputError : UI.input} w-full font-mono`}
               />
+              {touched.cccd && <FieldError message={fieldErrors.cccd} />}
             </div>
 
             <div>
@@ -406,8 +430,11 @@ export function TiepNhanHoSoView({
                 disabled={!canReceive}
                 value={ngaySinh}
                 onChange={(e) => setNgaySinh(e.target.value)}
-                className={`${UI.input} w-full font-mono`}
+                onBlur={() => setTouched((t) => ({ ...t, ngaySinh: true }))}
+                aria-invalid={Boolean(touched.ngaySinh && fieldErrors.ngaySinh)}
+                className={`${touched.ngaySinh && fieldErrors.ngaySinh ? UI.inputError : UI.input} w-full font-mono`}
               />
+              {touched.ngaySinh && <FieldError message={fieldErrors.ngaySinh} />}
             </div>
 
             <div className="grid grid-cols-2 gap-3">
@@ -505,8 +532,11 @@ export function TiepNhanHoSoView({
                   disabled={!canReceive}
                   value={diemXetTuyen}
                   onChange={(e) => setDiemXetTuyen(e.target.value)}
-                  className={`${UI.input} w-full font-mono`}
+                  onBlur={() => setTouched((t) => ({ ...t, diemXetTuyen: true }))}
+                  aria-invalid={Boolean(touched.diemXetTuyen && fieldErrors.diemXetTuyen)}
+                  className={`${touched.diemXetTuyen && fieldErrors.diemXetTuyen ? UI.inputError : UI.input} w-full text-right font-mono`}
                 />
+                {touched.diemXetTuyen && <FieldError message={fieldErrors.diemXetTuyen} />}
               </div>
             </div>
 
@@ -521,9 +551,12 @@ export function TiepNhanHoSoView({
                 disabled={!canReceive}
                 value={diaChi}
                 onChange={(e) => setDiaChi(e.target.value)}
+                onBlur={() => setTouched((t) => ({ ...t, diaChi: true }))}
                 placeholder="Số nhà, xã/phường, tỉnh/thành phố"
-                className={`${UI.input} w-full`}
+                aria-invalid={Boolean(touched.diaChi && fieldErrors.diaChi)}
+                className={`${touched.diaChi && fieldErrors.diaChi ? UI.inputError : UI.input} w-full`}
               />
+              {touched.diaChi && <FieldError message={fieldErrors.diaChi} />}
             </div>
 
             <div className="flex items-center gap-3">

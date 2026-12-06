@@ -36,6 +36,7 @@ import {
   StatusChip,
   TabBar,
   UI,
+  formatDateVN,
 } from '../ui/AdminUi';
 import { AdmissionNoticeModal } from './nhaphoc/AdmissionNoticeModal';
 import { OfflineSyncPanel } from './nhaphoc/OfflineSyncPanel';
@@ -50,6 +51,8 @@ interface NhapHocModuleProps {
   offlineQueue: OfflineSyncOperation[];
   unsynced24hStatus: { overdue: boolean; hoursElapsed: number };
   lastSyncedAtMs: number;
+  requestedSubTab?: string | null;
+  onSubTabChange?: (sub: string) => void;
   onToggleOfflineMode: (nextOffline: boolean) => void;
   onSyncOfflineQueue: () => Promise<void>;
   onResendOfflineOp: (operationId: string) => void;
@@ -86,7 +89,7 @@ interface NhapHocModuleProps {
   ) => Promise<RunIsrVerificationResult | RunIsrVerificationError>;
 }
 
-type NhapHocTab = 'TIEP_NHAN' | 'BO_SUNG' | 'BAN_GIAO';
+type NhapHocTab = 'TIEP_NHAN' | 'BAN_GIAO';
 
 const PAGE_SIZE = 50;
 
@@ -94,7 +97,7 @@ function checkBadgeClass(val: KetQuaKiemTra): string {
   if (val === 'Dat') return 'bg-[#DCFCE7] text-[#166534]';
   if (val === 'KhongDat') return 'bg-[#FEE2E2] text-[#B91C1C]';
   if (val === 'CanBoSung') return 'bg-[#FEF9C3] text-[#854D0E]';
-  return 'bg-[#F3F4F6] text-[#6B7280]';
+  return 'bg-[#F3F4F6] text-[#4B5563]';
 }
 
 export function NhapHocModule({
@@ -102,11 +105,12 @@ export function NhapHocModule({
   currentUser,
   permissions,
   systemDate,
-  supplementalRequests,
   isOfflineMode,
   offlineQueue,
   unsynced24hStatus,
   lastSyncedAtMs,
+  requestedSubTab,
+  onSubTabChange,
   onToggleOfflineMode,
   onSyncOfflineQueue,
   onResendOfflineOp,
@@ -114,12 +118,12 @@ export function NhapHocModule({
   onSimulateTwoDeviceConflict,
   onSimulateUnsyncedOver24h,
   onUpdateNhapHoc,
-  onCreateSupplementalCall,
-  onApproveSupplementalCallStep,
   onUpdateHeTieuDoan,
   onVerifyIsrApplication,
 }: NhapHocModuleProps) {
-  const [activeTab, setActiveTab] = useState<NhapHocTab>('TIEP_NHAN');
+  const [activeTab, setActiveTab] = useState<NhapHocTab>(
+    requestedSubTab === 'ban_giao' ? 'BAN_GIAO' : 'TIEP_NHAN'
+  );
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [page, setPage] = useState(1);
@@ -129,16 +133,20 @@ export function NhapHocModule({
   const [printNoticeMaHS, setPrintNoticeMaHS] = useState<string | null>(null);
   const [isrVerifyMaHS, setIsrVerifyMaHS] = useState<string | null>(null);
 
-  // Supplemental tab state
-  const [selectedDuBiIds, setSelectedDuBiIds] = useState<string[]>([]);
-  const [supplementalReason, setSupplementalReason] = useState('Gọi bổ sung chỉ tiêu còn thiếu');
-  const [secondApproverUser, setSecondApproverUser] = useState('lanhdao_hdts');
-  const [secondApproverPass, setSecondApproverPass] = useState('');
-  const [suppError, setSuppError] = useState<string | null>(null);
-
-  // Handover tab state
+  // Handover multi-select state
   const [unitFilter, setUnitFilter] = useState('ALL');
+  const [selectedHandoverIds, setSelectedHandoverIds] = useState<string[]>([]);
   const [handoverPrintUnit, setHandoverPrintUnit] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (requestedSubTab === 'ban_giao') setActiveTab('BAN_GIAO');
+    else if (requestedSubTab === 'tiep_nhan') setActiveTab('TIEP_NHAN');
+  }, [requestedSubTab]);
+
+  const handleTabChange = (next: NhapHocTab) => {
+    setActiveTab(next);
+    onSubTabChange?.(next === 'BAN_GIAO' ? 'ban_giao' : 'tiep_nhan');
+  };
 
   const hosoMap = useMemo(() => new Map(db.HOSO.map((h) => [h.MaHS, h])), [db.HOSO]);
   const tsCbMap = useMemo(() => new Map(db.THISINH_CB.map((t) => [t.MaTS, t])), [db.THISINH_CB]);
@@ -215,11 +223,6 @@ export function NhapHocModule({
   const safePage = Math.min(page, totalPages);
   const pageRows = filteredRows.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
 
-  const duBiCandidates = useMemo(
-    () => db.HOSO.filter((h) => h.TrangThai === 'DU_BI'),
-    [db.HOSO]
-  );
-
   const enrolledRows = useMemo(
     () =>
       combinedRows.filter(({ hs, nh }) => {
@@ -229,6 +232,16 @@ export function NhapHocModule({
       }),
     [combinedRows, unitFilter]
   );
+
+  const handoverRowsToPrint = useMemo(() => {
+    if (selectedHandoverIds.length === 0) return enrolledRows;
+    const set = new Set(selectedHandoverIds);
+    return enrolledRows.filter((r) => set.has(r.hs.MaHS));
+  }, [enrolledRows, selectedHandoverIds]);
+
+  const allEnrolledSelected =
+    enrolledRows.length > 0 &&
+    enrolledRows.every((r) => selectedHandoverIds.includes(r.hs.MaHS));
 
   const handleQuickBoardDecision = async (
     field: 'KetQuaHoSoGoc' | 'KetQuaThamTra' | 'KetQuaPhucTra',
@@ -260,14 +273,8 @@ export function NhapHocModule({
   return (
     <div>
       <PageHeader
-        title="Nhập học"
-        cnCode={
-          activeTab === 'TIEP_NHAN'
-            ? 'CN4.1–4.3'
-            : activeTab === 'BO_SUNG'
-              ? 'CN4.4'
-              : 'CN4.5'
-        }
+        title={activeTab === 'TIEP_NHAN' ? 'Tiếp nhận nhập học' : 'Bàn giao đơn vị'}
+        cnCode={activeTab === 'TIEP_NHAN' ? 'CN4.1–4.3' : 'CN4.5'}
         actions={
           <>
             {(isOfflineMode || pendingOffline > 0) && (
@@ -276,11 +283,11 @@ export function NhapHocModule({
                 onClick={() => setShowOfflinePanel((v) => !v)}
                 className={UI.btnSecondary}
               >
-                <WifiOff className="w-3.5 h-3.5 text-[#B45309]" />
+                <WifiOff className="w-3.5 h-3.5 text-[#92400E]" />
                 <span>Hàng đợi ({pendingOffline})</span>
               </button>
             )}
-            {activeItem && (
+            {activeTab === 'TIEP_NHAN' && activeItem && (
               <button
                 type="button"
                 onClick={() => setPrintNoticeMaHS(activeItem.hs.MaHS)}
@@ -296,10 +303,9 @@ export function NhapHocModule({
 
       <TabBar<NhapHocTab>
         activeKey={activeTab}
-        onChange={setActiveTab}
+        onChange={handleTabChange}
         tabs={[
           { key: 'TIEP_NHAN', label: 'Tiếp nhận', count: combinedRows.length },
-          { key: 'BO_SUNG', label: 'Bổ sung', count: duBiCandidates.length },
           { key: 'BAN_GIAO', label: 'Bàn giao', count: enrolledRows.length },
         ]}
       />
@@ -323,11 +329,10 @@ export function NhapHocModule({
       )}
 
       {/* ================================================================ */}
-      {/* TAB 1: TIẾP NHẬN NHẬP HỌC (SCREEN 6)                             */}
+      {/* TAB 1: TIẾP NHẬN NHẬP HỌC                                        */}
       {/* ================================================================ */}
       {activeTab === 'TIEP_NHAN' && (
         <div className="space-y-4">
-          {/* Search Box at Top */}
           <div className={UI.filterBar}>
             <input
               type="text"
@@ -364,7 +369,6 @@ export function NhapHocModule({
             </form>
           </div>
 
-          {/* Selected Candidate Card + 3 Horizontal Cards (Tiếp nhận · Thẩm tra · Khám) */}
           {activeItem ? (
             <div className="space-y-3.5">
               <div className={`${UI.card} px-4 py-3 flex flex-wrap items-center justify-between gap-3`}>
@@ -375,9 +379,9 @@ export function NhapHocModule({
                   <span className="font-semibold text-[15px] text-[#1F2937]">
                     {activeItem.ts?.HoTen ?? activeItem.hs.MaTS}
                   </span>
-                  <span className="text-[13px] text-[#6B7280]">
+                  <span className="text-[13px] text-[#4B5563]">
                     {nganhMap.get(activeItem.hs.MaNganh) ?? activeItem.hs.MaNganh} · ĐXT{' '}
-                    <strong className="font-mono text-[#1F2937]">
+                    <strong className="font-mono text-[#1F2937] tabular-nums">
                       {activeItem.hs.DiemXetTuyen.toFixed(2)}
                     </strong>
                   </span>
@@ -396,7 +400,6 @@ export function NhapHocModule({
                 )}
               </div>
 
-              {/* 3 Horizontal Board Cards */}
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
                 {[
                   {
@@ -463,12 +466,11 @@ export function NhapHocModule({
               </div>
             </div>
           ) : (
-            <div className={`${UI.card} py-8 text-center text-[14px] text-[#6B7280]`}>
+            <div className={`${UI.card} py-8 text-center text-[14px] text-[#4B5563]`}>
               Chưa có dữ liệu
             </div>
           )}
 
-          {/* Admitted Candidates List Table */}
           <div className={UI.tableWrap}>
             <div className="overflow-x-auto max-h-[420px]">
               <table className="w-full text-[13px] border-collapse">
@@ -477,6 +479,7 @@ export function NhapHocModule({
                     <th className="py-2.5 px-3">Mã HS</th>
                     <th className="py-2.5 px-3">Họ tên</th>
                     <th className="py-2.5 px-3">Ngành</th>
+                    <th className="py-2.5 px-3 text-right">Ngày đến</th>
                     <th className="py-2.5 px-3">Tiếp nhận</th>
                     <th className="py-2.5 px-3">Thẩm tra</th>
                     <th className="py-2.5 px-3">Khám</th>
@@ -485,7 +488,7 @@ export function NhapHocModule({
                 </thead>
                 <tbody>
                   {pageRows.length === 0 ? (
-                    <EmptyTableRow colSpan={7} />
+                    <EmptyTableRow colSpan={8} />
                   ) : (
                     pageRows.map(({ hs, ts, nh }) => {
                       const isSelected = activeItem?.hs.MaHS === hs.MaHS;
@@ -506,18 +509,33 @@ export function NhapHocModule({
                           <td className="py-2 px-3 text-[#4B5563] whitespace-nowrap">
                             {hs.MaNganh}
                           </td>
+                          <td className={`py-2 px-3 text-[#4B5563] whitespace-nowrap ${UI.numCell}`}>
+                            {formatDateVN(nh.NgayDen)}
+                          </td>
                           <td className="py-2 px-3 whitespace-nowrap">
-                            <span className={`px-1.5 py-0.5 rounded-[4px] text-[12px] font-medium ${checkBadgeClass(nh.KetQuaHoSoGoc)}`}>
+                            <span
+                              className={`px-1.5 py-0.5 rounded-[4px] text-[12px] font-medium ${checkBadgeClass(
+                                nh.KetQuaHoSoGoc
+                              )}`}
+                            >
                               {LABELS_KETQUA_KIEMTRA[nh.KetQuaHoSoGoc]}
                             </span>
                           </td>
                           <td className="py-2 px-3 whitespace-nowrap">
-                            <span className={`px-1.5 py-0.5 rounded-[4px] text-[12px] font-medium ${checkBadgeClass(nh.KetQuaThamTra)}`}>
+                            <span
+                              className={`px-1.5 py-0.5 rounded-[4px] text-[12px] font-medium ${checkBadgeClass(
+                                nh.KetQuaThamTra
+                              )}`}
+                            >
                               {LABELS_KETQUA_KIEMTRA[nh.KetQuaThamTra]}
                             </span>
                           </td>
                           <td className="py-2 px-3 whitespace-nowrap">
-                            <span className={`px-1.5 py-0.5 rounded-[4px] text-[12px] font-medium ${checkBadgeClass(nh.KetQuaPhucTra)}`}>
+                            <span
+                              className={`px-1.5 py-0.5 rounded-[4px] text-[12px] font-medium ${checkBadgeClass(
+                                nh.KetQuaPhucTra
+                              )}`}
+                            >
                               {LABELS_KETQUA_KIEMTRA[nh.KetQuaPhucTra]}
                             </span>
                           </td>
@@ -543,160 +561,7 @@ export function NhapHocModule({
       )}
 
       {/* ================================================================ */}
-      {/* TAB 2: XÉT TUYỂN BỔ SUNG (CN4.4)                                 */}
-      {/* ================================================================ */}
-      {activeTab === 'BO_SUNG' && (
-        <div className="space-y-4">
-          <div className={UI.filterBar}>
-            <input
-              type="text"
-              value={supplementalReason}
-              onChange={(e) => setSupplementalReason(e.target.value)}
-              placeholder="Lý do gọi bổ sung *"
-              className={`${UI.input} flex-1 min-w-[220px]`}
-            />
-            <button
-              type="button"
-              disabled={selectedDuBiIds.length === 0 || isOfflineMode}
-              onClick={async () => {
-                const ok = await onCreateSupplementalCall(
-                  db.DOTTS[0]?.MaDot ?? 'DOT2026',
-                  selectedDuBiIds,
-                  supplementalReason
-                );
-                if (ok) setSelectedDuBiIds([]);
-              }}
-              className={UI.btnPrimary}
-            >
-              Đề xuất ({selectedDuBiIds.length})
-            </button>
-          </div>
-
-          <div className={UI.tableWrap}>
-            <table className="w-full text-[13px] border-collapse">
-              <thead>
-                <tr className={UI.tableHeadRow}>
-                  <th className="py-2.5 px-3 w-10">Chọn</th>
-                  <th className="py-2.5 px-3">Mã HS</th>
-                  <th className="py-2.5 px-3">Họ tên</th>
-                  <th className="py-2.5 px-3">Ngành</th>
-                  <th className="py-2.5 px-3 text-right">ĐXT</th>
-                  <th className="py-2.5 px-3">Trạng thái</th>
-                </tr>
-              </thead>
-              <tbody>
-                {duBiCandidates.length === 0 ? (
-                  <EmptyTableRow colSpan={6} />
-                ) : (
-                  duBiCandidates.map((h) => {
-                    const ts = tsCbMap.get(h.MaTS);
-                    const checked = selectedDuBiIds.includes(h.MaHS);
-                    return (
-                      <tr key={h.MaHS} className={UI.tableRow}>
-                        <td className="py-2 px-3">
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={() =>
-                              setSelectedDuBiIds((prev) =>
-                                checked ? prev.filter((id) => id !== h.MaHS) : [...prev, h.MaHS]
-                              )
-                            }
-                            className="w-4 h-4 accent-[#1F3D2B]"
-                          />
-                        </td>
-                        <td className="py-2 px-3 font-mono font-medium text-[#1F3D2B]">{h.MaHS}</td>
-                        <td className="py-2 px-3">{ts?.HoTen ?? h.MaTS}</td>
-                        <td className="py-2 px-3">{h.MaNganh}</td>
-                        <td className="py-2 px-3 text-right font-mono font-semibold">
-                          {h.DiemXetTuyen.toFixed(2)}
-                        </td>
-                        <td className="py-2 px-3">
-                          <StatusChip status={h.TrangThai} compact />
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
-
-          {supplementalRequests.length > 0 && (
-            <div className={`${UI.tableWrap} p-4 space-y-3`}>
-              <div className="font-semibold text-[14px]">Danh sách đề xuất gọi bổ sung</div>
-              {suppError && <div className="text-[12px] text-[#B91C1C]">{suppError}</div>}
-              {supplementalRequests.map((req) => (
-                <div
-                  key={req.MaDeXuat}
-                  className="p-3 border border-[#E5E7EB] rounded-[6px] flex flex-wrap items-center justify-between gap-2 text-[13px]"
-                >
-                  <div>
-                    <span className="font-mono font-semibold text-[#1F3D2B]">{req.MaDeXuat}</span> ·{' '}
-                    <span>{req.DanhSachMaHS.length} HS</span> ·{' '}
-                    <span className="text-[#4B5563]">{req.TrangThai}</span>
-                  </div>
-                  {req.TrangThai !== 'DA_DUYET' && (
-                    <div className="flex items-center gap-2">
-                      {!req.approver1 ? (
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            const res = await onApproveSupplementalCallStep(req.MaDeXuat);
-                            if (!res.ok && res.error) setSuppError(res.error);
-                          }}
-                          className={UI.btnPrimary}
-                        >
-                          Duyệt 1
-                        </button>
-                      ) : (
-                        <>
-                          <select
-                            value={secondApproverUser}
-                            onChange={(e) => setSecondApproverUser(e.target.value)}
-                            className={UI.select}
-                          >
-                            {db.NGUOIDUNG.filter((u) => u.MaND !== req.approver1?.MaND).map((u) => (
-                              <option key={u.MaND} value={u.TenDangNhap}>
-                                {u.TenDangNhap}
-                              </option>
-                            ))}
-                          </select>
-                          <input
-                            type="password"
-                            value={secondApproverPass}
-                            onChange={(e) => setSecondApproverPass(e.target.value)}
-                            placeholder="Mật khẩu *"
-                            className={`${UI.input} w-36`}
-                          />
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              setSuppError(null);
-                              const res = await onApproveSupplementalCallStep(req.MaDeXuat, {
-                                username: secondApproverUser,
-                                password: secondApproverPass,
-                              });
-                              if (!res.ok && res.error) setSuppError(res.error);
-                              else setSecondApproverPass('');
-                            }}
-                            className={UI.btnPrimary}
-                          >
-                            Duyệt 2
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* ================================================================ */}
-      {/* TAB 3: BÀN GIAO HỆ / TIỂU ĐOÀN (CN4.5)                           */}
+      {/* TAB 2: BÀN GIAO (Bảng chọn nhiều dòng + nút Lập biên bản)        */}
       {/* ================================================================ */}
       {activeTab === 'BAN_GIAO' && (
         <div className="space-y-4">
@@ -714,54 +579,106 @@ export function NhapHocModule({
                 </option>
               ))}
             </select>
+
+            <span className="text-[13px] text-[#4B5563] font-mono tabular-nums">
+              Đã chọn: {selectedHandoverIds.length} / {enrolledRows.length}
+            </span>
+
             <button
               type="button"
-              onClick={() => setHandoverPrintUnit(unitFilter === 'ALL' ? HE_TIEU_DOAN_LIST[0].label : unitFilter)}
+              disabled={enrolledRows.length === 0}
+              onClick={() =>
+                setHandoverPrintUnit(
+                  unitFilter === 'ALL' ? HE_TIEU_DOAN_LIST[0].label : unitFilter
+                )
+              }
               className={`${UI.btnPrimary} ml-auto`}
             >
               <Printer className="w-3.5 h-3.5" />
-              <span>In biên bản</span>
+              <span>
+                Lập biên bản
+                {selectedHandoverIds.length > 0 ? ` (${selectedHandoverIds.length})` : ''}
+              </span>
             </button>
           </div>
 
           <div className={UI.tableWrap}>
-            <table className="w-full text-[13px] border-collapse">
-              <thead>
-                <tr className={UI.tableHeadRow}>
-                  <th className="py-2.5 px-3">Mã HS</th>
-                  <th className="py-2.5 px-3">Họ tên</th>
-                  <th className="py-2.5 px-3">Ngành</th>
-                  <th className="py-2.5 px-3">Hệ / Tiểu đoàn</th>
-                </tr>
-              </thead>
-              <tbody>
-                {enrolledRows.length === 0 ? (
-                  <EmptyTableRow colSpan={4} />
-                ) : (
-                  enrolledRows.map(({ hs, ts, nh }) => (
-                    <tr key={hs.MaHS} className={UI.tableRow}>
-                      <td className="py-2 px-3 font-mono font-medium text-[#1F3D2B]">{hs.MaHS}</td>
-                      <td className="py-2 px-3">{ts?.HoTen ?? hs.MaTS}</td>
-                      <td className="py-2 px-3">{hs.MaNganh}</td>
-                      <td className="py-2 px-3">
-                        <select
-                          aria-label={`Đơn vị ${hs.MaHS}`}
-                          value={nh.HeTieuDoan ?? defaultHeTieuDoanForMajor(hs.MaNganh)}
-                          onChange={(e) => void onUpdateHeTieuDoan(hs.MaHS, e.target.value)}
-                          className={UI.select}
-                        >
-                          {HE_TIEU_DOAN_LIST.map((u) => (
-                            <option key={u.code} value={u.label}>
-                              {u.label}
-                            </option>
-                          ))}
-                        </select>
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
+            <div className="overflow-x-auto">
+              <table className="w-full text-[13px] border-collapse">
+                <thead>
+                  <tr className={UI.tableHeadRow}>
+                    <th className="py-2.5 px-3 w-10">
+                      <input
+                        type="checkbox"
+                        aria-label="Chọn tất cả học viên bàn giao"
+                        checked={allEnrolledSelected}
+                        onChange={() =>
+                          setSelectedHandoverIds(
+                            allEnrolledSelected ? [] : enrolledRows.map((r) => r.hs.MaHS)
+                          )
+                        }
+                        className="w-4 h-4 accent-[#1F3D2B]"
+                      />
+                    </th>
+                    <th className="py-2.5 px-3">Mã HS</th>
+                    <th className="py-2.5 px-3">Họ tên</th>
+                    <th className="py-2.5 px-3">Ngành</th>
+                    <th className="py-2.5 px-3 text-right">ĐXT</th>
+                    <th className="py-2.5 px-3">Hệ / Tiểu đoàn</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {enrolledRows.length === 0 ? (
+                    <EmptyTableRow colSpan={6} />
+                  ) : (
+                    enrolledRows.map(({ hs, ts, nh }) => {
+                      const checked = selectedHandoverIds.includes(hs.MaHS);
+                      return (
+                        <tr key={hs.MaHS} className={UI.tableRow}>
+                          <td className="py-2 px-3">
+                            <input
+                              type="checkbox"
+                              aria-label={`Chọn bàn giao ${hs.MaHS}`}
+                              checked={checked}
+                              onChange={() =>
+                                setSelectedHandoverIds((prev) =>
+                                  checked
+                                    ? prev.filter((id) => id !== hs.MaHS)
+                                    : [...prev, hs.MaHS]
+                                )
+                              }
+                              className="w-4 h-4 accent-[#1F3D2B]"
+                            />
+                          </td>
+                          <td className="py-2 px-3 font-mono font-medium text-[#1F3D2B]">
+                            {hs.MaHS}
+                          </td>
+                          <td className="py-2 px-3">{ts?.HoTen ?? hs.MaTS}</td>
+                          <td className="py-2 px-3">{hs.MaNganh}</td>
+                          <td className={`py-2 px-3 font-semibold ${UI.numCell}`}>
+                            {hs.DiemXetTuyen.toFixed(2)}
+                          </td>
+                          <td className="py-2 px-3">
+                            <select
+                              aria-label={`Đơn vị ${hs.MaHS}`}
+                              value={nh.HeTieuDoan ?? defaultHeTieuDoanForMajor(hs.MaNganh)}
+                              onChange={(e) => void onUpdateHeTieuDoan(hs.MaHS, e.target.value)}
+                              className={UI.select}
+                            >
+                              {HE_TIEU_DOAN_LIST.map((u) => (
+                                <option key={u.code} value={u.label}>
+                                  {u.label}
+                                </option>
+                              ))}
+                            </select>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       )}
@@ -790,12 +707,16 @@ export function NhapHocModule({
               <div className="mta-print-sheet print-a4-portrait mta-admin-serif text-black space-y-4">
                 <div className="flex justify-between text-[13px]">
                   <div className="text-center">
-                    <div className="font-bold">HỌC VIỆN KỸ THUẬT QUÂN SỰ</div>
-                    <div className="font-bold underline">BAN TIẾP NHẬN NHẬP HỌC</div>
+                    <div className="font-bold">BỘ QUỐC PHÒNG</div>
+                    <div className="font-bold underline">HỌC VIỆN KỸ THUẬT QUÂN SỰ</div>
+                    <div>Số: 01/BB-BGNH</div>
                   </div>
                   <div className="text-center">
                     <div className="font-bold">CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM</div>
                     <div className="font-bold underline">Độc lập - Tự do - Hạnh phúc</div>
+                    <div className="italic">
+                      Hà Nội, ngày {formatDateVN(systemDate).replace(/(\d{2})\/(\d{2})\/(\d{4})/, '$1 tháng $2 năm $3')}
+                    </div>
                   </div>
                 </div>
                 <h2 className="text-center font-bold text-[15px]">
@@ -804,7 +725,7 @@ export function NhapHocModule({
                 <table className="w-full text-[13px] border border-black border-collapse">
                   <thead>
                     <tr>
-                      <th className="border border-black p-1.5">STT</th>
+                      <th className="border border-black p-1.5 text-right">STT</th>
                       <th className="border border-black p-1.5">Mã HS</th>
                       <th className="border border-black p-1.5">Họ tên</th>
                       <th className="border border-black p-1.5">Ngành</th>
@@ -812,13 +733,17 @@ export function NhapHocModule({
                     </tr>
                   </thead>
                   <tbody>
-                    {enrolledRows.map(({ hs, ts }, idx) => (
+                    {handoverRowsToPrint.map(({ hs, ts }, idx) => (
                       <tr key={hs.MaHS}>
-                        <td className="border border-black p-1.5 text-center">{idx + 1}</td>
-                        <td className="border border-black p-1.5">{hs.MaHS}</td>
+                        <td className="border border-black p-1.5 text-right font-mono">
+                          {idx + 1}
+                        </td>
+                        <td className="border border-black p-1.5 font-mono">{hs.MaHS}</td>
                         <td className="border border-black p-1.5">{ts?.HoTen ?? hs.MaTS}</td>
                         <td className="border border-black p-1.5">{hs.MaNganh}</td>
-                        <td className="border border-black p-1.5">{dvMap.get(hs.MaDV) ?? hs.MaDV}</td>
+                        <td className="border border-black p-1.5">
+                          {dvMap.get(hs.MaDV) ?? hs.MaDV}
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -826,12 +751,21 @@ export function NhapHocModule({
                 <div className="flex justify-between pt-6 text-[13px]">
                   <div className="text-center w-52">
                     <div className="font-bold">BÊN GIAO</div>
+                    <div className="italic text-[12px]">(Ký, ghi rõ họ tên)</div>
                     <div className="pt-12 font-bold">{currentUser.HoTen}</div>
                   </div>
                   <div className="text-center w-52">
                     <div className="font-bold">BÊN NHẬN</div>
+                    <div className="italic text-[12px]">(Ký, ghi rõ họ tên)</div>
                     <div className="pt-12">{handoverPrintUnit}</div>
                   </div>
+                </div>
+                <div className="text-[12px] pt-2">
+                  <div className="font-bold italic">Nơi nhận:</div>
+                  <div>- Ban Tiếp nhận nhập học; - {handoverPrintUnit}; - Lưu: VT.</div>
+                </div>
+                <div className="pt-4 border-t border-black/20 text-center text-[11px] text-black/45 tracking-widest">
+                  MẪU – DỮ LIỆU GIẢ LẬP
                 </div>
               </div>
             </div>

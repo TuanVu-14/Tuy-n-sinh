@@ -1,16 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import {
-  ArrowRight,
-  CheckCircle2,
-  Clock,
-  Pause,
-  Play,
-  Presentation,
-  RotateCcw,
-} from 'lucide-react';
+import { ArrowRight, Check, Clock, Pause, Play, RotateCcw } from 'lucide-react';
 import { DEMO_SCRIPT_10_MIN } from '../../data/cnCatalogAndDemoScript';
 import type { MaNhomQuyen, MenuKey } from '../../types/schema';
 import { canAccessMenu } from '../../utils/rbac';
+import { ConfirmDialog, PageHeader, UI } from '../ui/AdminUi';
 
 interface KichBanDemoPageProps {
   currentRole: MaNhomQuyen;
@@ -29,6 +22,7 @@ export function KichBanDemoPage({
   const [timerRunning, setTimerRunning] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [resetting, setResetting] = useState(false);
+  const [confirmResetOpen, setConfirmResetOpen] = useState(false);
 
   useEffect(() => {
     if (!timerRunning) return;
@@ -41,6 +35,7 @@ export function KichBanDemoPage({
   };
 
   const handleResetDemo = async () => {
+    setConfirmResetOpen(false);
     setResetting(true);
     await onResetToDemoState();
     setCompletedSteps({});
@@ -52,145 +47,112 @@ export function KichBanDemoPage({
   const mins = Math.floor(elapsedSec / 60);
   const secs = elapsedSec % 60;
   const formattedTime = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
-  const doneCount = DEMO_SCRIPT_10_MIN.filter((s) => completedSteps[s.id]).length;
-  const totalMinutes = DEMO_SCRIPT_10_MIN.reduce((s, step) => s + step.durationMinutes, 0);
 
   return (
-    <div className="space-y-6">
-      {/* Header + Reset to Demo State Action */}
-      <div className="bg-white border border-slate-200 rounded-lg p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-xl font-bold text-slate-900">
-            Kịch bản Demo 10 phút ({DEMO_SCRIPT_10_MIN.length} chặng · {totalMinutes} phút)
-          </h2>
-        </div>
+    <div className="space-y-4">
+      <PageHeader
+        title="Kịch bản demo"
+        actions={
+          <div className="flex items-center gap-2">
+            <div className="h-9 px-3 bg-white border border-[#D1D5DB] rounded-[6px] inline-flex items-center gap-2 text-[13px] font-mono tabular-nums">
+              <Clock className="w-3.5 h-3.5 text-[#1F3D2B]" />
+              <span className={elapsedSec > 600 ? 'text-[#B91C1C] font-semibold' : 'text-[#1F2937]'}>
+                {formattedTime} / 10:00
+              </span>
+              <button
+                type="button"
+                onClick={() => setTimerRunning((r) => !r)}
+                aria-label={timerRunning ? 'Tạm dừng' : 'Bắt đầu'}
+                className="p-1 text-[#1F3D2B] hover:bg-[#F3F4F6] rounded-[4px] cursor-pointer"
+              >
+                {timerRunning ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+              </button>
+            </div>
 
-        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-          {/* Presentation Timer */}
-          <div className="flex items-center gap-1.5 px-3 py-1.5 bg-[#F4F7F5] border border-[#CFDAD3] rounded">
-            <Clock className="w-4 h-4 text-[#1B3B2B]" />
-            <span
-              className={`font-mono text-sm font-bold tabular-nums ${
-                elapsedSec > 600 ? 'text-[#B91C1C]' : 'text-[#111C17]'
-              }`}
-            >
-              {formattedTime} / 10:00
-            </span>
             <button
               type="button"
-              onClick={() => setTimerRunning((r) => !r)}
-              aria-label={timerRunning ? 'Tạm dừng đồng hồ demo' : 'Bắt đầu đồng hồ demo'}
-              className="ml-1 p-1 text-[#1B3B2B] hover:bg-[#E1EBE5] rounded cursor-pointer"
+              disabled={resetting}
+              onClick={() => setConfirmResetOpen(true)}
+              className={UI.btnPrimary}
             >
-              {timerRunning ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>{resetting ? 'Đang khôi phục...' : 'Về trạng thái demo'}</span>
             </button>
           </div>
+        }
+      />
 
-          <button
-            type="button"
-            disabled={resetting}
-            onClick={handleResetDemo}
-            className="h-10 px-4 text-xs font-bold text-white bg-[#1B3B2B] hover:bg-[#142D20] rounded inline-flex items-center gap-2 cursor-pointer disabled:opacity-60 whitespace-nowrap"
-          >
-            <RotateCcw className={`w-4 h-4 ${resetting ? 'animate-spin' : ''}`} />
-            <span>{resetting ? 'Đang khôi phục...' : 'Về trạng thái demo'}</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Progress Strip */}
-      <div className="bg-[#F4F7F5] border border-[#D4DCD7] rounded-md px-5 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
-        <span className="font-semibold text-[#1B3B2B]">
-          Tiến độ trình diễn: {doneCount} / {DEMO_SCRIPT_10_MIN.length} chặng đã hoàn thành
-        </span>
-        <span className="font-mono text-[#4F5F56]">
-          Gợi ý tài khoản chính trình diễn toàn trình: <strong>lanhdao_hdts</strong> (Mật khẩu:{' '}
-          <strong>Mta@2026</strong>)
-        </span>
-      </div>
-
-      {/* 6 Timed Script Cards */}
-      <div className="space-y-4">
+      {/* Numbered Step List */}
+      <div className={`${UI.card} divide-y divide-[#E5E7EB]`}>
         {DEMO_SCRIPT_10_MIN.map((step, index) => {
           const checked = Boolean(completedSteps[step.id]);
           const canJump =
             step.target === 'cong_tra_cuu' || canAccessMenu(currentRole, step.target);
 
           return (
-            <section
+            <div
               key={step.id}
-              className={`bg-white border rounded-md p-5 transition-colors ${
-                checked ? 'border-[#86EFAC] bg-[#F6FEF9]' : 'border-[#D4DCD7]'
+              className={`px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                checked ? 'bg-[#F0FDF4]/60' : 'bg-white'
               }`}
             >
-              <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
-                <div className="flex items-start gap-3.5 min-w-0">
-                  <button
-                    type="button"
-                    onClick={() => toggleStep(step.id)}
-                    aria-label={`Đánh dấu hoàn thành chặng ${index + 1}`}
-                    className={`mt-0.5 w-6 h-6 rounded border flex items-center justify-center shrink-0 cursor-pointer ${
-                      checked
-                        ? 'bg-[#15803D] border-[#15803D] text-white'
-                        : 'bg-white border-[#B9C7BF] text-transparent hover:border-[#1B3B2B]'
-                    }`}
-                  >
-                    <CheckCircle2 className="w-4 h-4" />
-                  </button>
+              <div className="flex items-start gap-3 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => toggleStep(step.id)}
+                  aria-label={`Hoàn thành bước ${index + 1}`}
+                  className={`mt-0.5 w-6 h-6 rounded-[4px] border flex items-center justify-center text-[12px] font-mono font-semibold shrink-0 cursor-pointer ${
+                    checked
+                      ? 'bg-[#2F6B45] border-[#2F6B45] text-white'
+                      : 'bg-white border-[#D1D5DB] text-[#1F3D2B] hover:border-[#1F3D2B]'
+                  }`}
+                >
+                  {checked ? <Check className="w-3.5 h-3.5" /> : index + 1}
+                </button>
 
-                  <div className="min-w-0 space-y-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-mono text-xs font-bold px-2 py-0.5 bg-[#1B3B2B] text-white rounded-xs">
-                        {step.timeRange}
-                      </span>
-                      <span className="text-xs font-mono text-[#55665C]">
-                        ({step.durationMinutes} phút)
-                      </span>
-                      <span className="text-xs px-2 py-0.5 bg-[#EEF4F0] text-[#1B3B2B] border border-[#CFE0D6] rounded-xs font-medium">
-                        Vai trò: {step.suggestedRole} ({step.suggestedUsername})
-                      </span>
-                    </div>
-
-                    <h3 className="text-base font-bold text-[#111C17]">
-                      Chặng {index + 1}: {step.title}
-                    </h3>
-                    <p className="text-xs text-[#3C4D43] leading-relaxed">{step.objective}</p>
-
-                    <ul className="space-y-1 pt-1">
-                      {step.talkingPoints.map((pt, i) => (
-                        <li key={i} className="text-xs text-[#23332B] flex items-start gap-2">
-                          <span className="font-mono font-bold text-[#1B3B2B] shrink-0">
-                            {i + 1}.
-                          </span>
-                          <span>{pt}</span>
-                        </li>
-                      ))}
-                    </ul>
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[14px] font-semibold text-[#1F2937]">{step.title}</span>
+                    <span className="text-[12px] font-mono text-[#4B5563] tabular-nums">
+                      {step.timeRange}
+                    </span>
+                    <span className="text-[12px] px-1.5 py-0.5 bg-[#F3F4F6] text-[#374151] rounded-[4px] font-mono">
+                      {step.suggestedUsername}
+                    </span>
                   </div>
-                </div>
-
-                <div className="shrink-0">
-                  <button
-                    type="button"
-                    disabled={!canJump}
-                    onClick={() => {
-                      if (step.target === 'cong_tra_cuu') {
-                        onOpenPublicLookup();
-                      } else {
-                        onNavigateMenu(step.target);
-                      }
-                    }}
-                    className="h-9 px-3.5 text-xs font-semibold text-[#1B3B2B] bg-[#EEF4F0] hover:bg-[#DCE9E1] border border-[#B8CEC1] rounded inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
-                  >
-                    <span>{step.actionLabel}</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
-                  </button>
+                  <p className="text-[13px] text-[#4B5563] mt-0.5">{step.objective}</p>
                 </div>
               </div>
-            </section>
+
+              <button
+                type="button"
+                disabled={!canJump}
+                onClick={() => {
+                  if (step.target === 'cong_tra_cuu') {
+                    onOpenPublicLookup();
+                  } else {
+                    onNavigateMenu(step.target);
+                  }
+                }}
+                className={`${UI.btnSecondary} shrink-0 self-start sm:self-center`}
+              >
+                <span>Mở</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
           );
         })}
       </div>
+
+      <ConfirmDialog
+        open={confirmResetOpen}
+        title="Khôi phục về trạng thái demo?"
+        message="Toàn bộ thay đổi hiện tại sẽ được đưa về dữ liệu mẫu ban đầu."
+        confirmLabel="Khôi phục"
+        danger
+        onCancel={() => setConfirmResetOpen(false)}
+        onConfirm={() => void handleResetDemo()}
+      />
     </div>
   );
 }

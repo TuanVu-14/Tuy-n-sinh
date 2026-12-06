@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { AppShell } from './components/AppShell';
+import { AppShell, getDefaultSubTabForMenu } from './components/AppShell';
 import { LoginScreen } from './components/LoginScreen';
 import { PublicLookupPortal } from './components/PublicLookupPortal';
 import { BaoCaoDssModule } from './components/modules/BaoCaoDssModule';
@@ -11,7 +11,7 @@ import { NhapHocModule } from './components/modules/NhapHocModule';
 import { QuanTriModule } from './components/modules/QuanTriModule';
 import { TongQuanModule } from './components/modules/TongQuanModule';
 import { XetTuyenModule } from './components/modules/XetTuyenModule';
-import { UiPrefsProvider } from './components/ui/AdminUi';
+import { TableSkeleton, UiPrefsProvider } from './components/ui/AdminUi';
 import { useAdmissionStore } from './hooks/useAdmissionStore';
 import type { MenuKey } from './types/schema';
 import {
@@ -38,11 +38,16 @@ export default function App() {
     return currentUser ? getDefaultMenuForRole(currentUser.MaNhom) : 'tong_quan';
   });
 
+  const [activeSubTab, setActiveSubTab] = useState<string | null>(() =>
+    getDefaultSubTabForMenu(activeMenu)
+  );
+
   useEffect(() => {
     if (!currentUser) return;
     if (!canAccessMenu(currentUser.MaNhom, activeMenu)) {
       const fallback = getDefaultMenuForRole(currentUser.MaNhom);
       setActiveMenu(fallback);
+      setActiveSubTab(getDefaultSubTabForMenu(fallback));
       try {
         sessionStorage.setItem(ACTIVE_MENU_KEY, fallback);
       } catch {
@@ -58,11 +63,10 @@ export default function App() {
   }, [currentUser, activeMenu]);
 
   const [publicLookupOpen, setPublicLookupOpen] = useState(false);
-  const [extraView, setExtraView] = useState<'chuc_nang_20' | 'kich_ban_demo' | null>(null);
 
-  const handleSelectMenu = (menu: MenuKey) => {
-    setExtraView(null);
+  const handleSelectNav = (menu: MenuKey, subTab?: string | null) => {
     setActiveMenu(menu);
+    setActiveSubTab(subTab !== undefined ? subTab : getDefaultSubTabForMenu(menu));
     try {
       sessionStorage.setItem(ACTIVE_MENU_KEY, menu);
     } catch {
@@ -70,11 +74,16 @@ export default function App() {
     }
   };
 
+  const handleSelectMenu = (menu: MenuKey) => {
+    handleSelectNav(menu, getDefaultSubTabForMenu(menu));
+  };
+
   if (store.isInitializing || !store.db) {
     return (
-      <div className="min-h-screen bg-[#F4F6F5] flex items-center justify-center p-6">
-        <div className="bg-white border border-[#E5E7EB] rounded-[6px] px-8 py-6 max-w-xs w-full text-center">
-          <div className="text-[14px] font-medium text-[#1F2937]">Đang tải dữ liệu...</div>
+      <div className="min-h-screen bg-[#F4F6F5] p-6">
+        <div className="max-w-[1200px] mx-auto space-y-4">
+          <div className="h-6 w-56 bg-[#E5E7EB] rounded-[6px]" />
+          <TableSkeleton rows={8} cols={6} />
         </div>
       </div>
     );
@@ -120,24 +129,28 @@ export default function App() {
     (q) => q.status === 'PENDING' || q.status === 'CONFLICT'
   ).length;
 
+  const isQuanTriChucNang = safeActiveMenu === 'quan_tri' && activeSubTab === 'chuc_nang';
+  const isQuanTriDemo = safeActiveMenu === 'quan_tri' && activeSubTab === 'kich_ban_demo';
+
   return (
     <UiPrefsProvider>
       <AppShell
         currentUser={currentUser}
         usedPkiToken={store.session.usedPkiToken}
         activeMenu={safeActiveMenu}
-        extraView={extraView}
+        activeSubTab={activeSubTab}
         systemDate={store.systemDate}
         sessionRemainingSeconds={store.sessionRemainingSeconds}
+        isSessionLocked={store.isSessionLocked}
         accountExpiry={store.accountExpiry}
         isOfflineMode={store.isOfflineMode}
         offlinePendingCount={offlinePendingCount}
         unsynced24hStatus={store.unsynced24hStatus}
         onToggleOfflineMode={() => store.toggleOfflineMode(!store.isOfflineMode)}
         onChangeSystemDate={store.setSystemDate}
-        onSelectMenu={handleSelectMenu}
-        onSelectExtraView={setExtraView}
+        onSelectNav={handleSelectNav}
         onOpenPublicLookup={() => setPublicLookupOpen(true)}
+        onUnlockSession={store.unlockSession}
         onLogout={store.logout}
         onExportBackup={store.exportBackupJson}
         onImportBackup={store.importBackupJson}
@@ -145,24 +158,7 @@ export default function App() {
         toast={store.toast}
         onClearToast={store.clearToast}
       >
-        {extraView === 'chuc_nang_20' && (
-          <ChucNangTrangThaiPage
-            currentRole={currentUser.MaNhom}
-            onNavigateMenu={handleSelectMenu}
-            onOpenPublicLookup={() => setPublicLookupOpen(true)}
-          />
-        )}
-
-        {extraView === 'kich_ban_demo' && (
-          <KichBanDemoPage
-            currentRole={currentUser.MaNhom}
-            onNavigateMenu={handleSelectMenu}
-            onOpenPublicLookup={() => setPublicLookupOpen(true)}
-            onResetToDemoState={store.restoreSeedData}
-          />
-        )}
-
-        {!extraView && safeActiveMenu === 'tong_quan' && permissions.canReadBusinessData && (
+        {safeActiveMenu === 'tong_quan' && permissions.canReadBusinessData && (
           <TongQuanModule
             db={store.db}
             currentUser={currentUser}
@@ -172,7 +168,7 @@ export default function App() {
           />
         )}
 
-        {!extraView && safeActiveMenu === 'danh_muc' && permissions.canReadBusinessData && (
+        {safeActiveMenu === 'danh_muc' && permissions.canReadBusinessData && (
           <DanhMucModule
             db={store.db}
             permissions={permissions}
@@ -193,12 +189,14 @@ export default function App() {
           />
         )}
 
-        {!extraView && safeActiveMenu === 'ho_so' && permissions.canReadBusinessData && (
+        {safeActiveMenu === 'ho_so' && permissions.canReadBusinessData && (
           <HoSoModule
             db={store.db}
             permissions={permissions}
             currentUser={currentUser}
             systemDate={store.systemDate}
+            requestedSubTab={activeSubTab}
+            onSubTabChange={(sub) => setActiveSubTab(sub)}
             onReceiveSingle={store.receiveSingleApplication}
             onReceiveBatch={store.receiveBatchApplications}
             onUpdateStatus={store.updateApplicationStatus}
@@ -208,14 +206,17 @@ export default function App() {
           />
         )}
 
-        {!extraView && safeActiveMenu === 'xet_tuyen' && permissions.canReadBusinessData && (
+        {safeActiveMenu === 'xet_tuyen' && permissions.canReadBusinessData && (
           <XetTuyenModule
             db={store.db}
             currentUser={currentUser}
             systemDate={store.systemDate}
             cutoffPlans={store.cutoffPlans}
             cutoffWorkflows={store.cutoffWorkflows}
+            supplementalRequests={store.supplementalRequests}
             permissions={permissions}
+            requestedSubTab={activeSubTab}
+            onSubTabChange={(sub) => setActiveSubTab(sub)}
             onSaveCutoffPlan={store.saveCutoffPlanSlot}
             onApproveCutoffPlan={store.approveCutoffPlan}
             onApplyScoreImport={store.applyScoreWishlistImport}
@@ -223,10 +224,12 @@ export default function App() {
             onMarkProposalPrinted={store.markProposalPrinted}
             onRecordBqpDecision={store.recordBqpDecision}
             onConfirmPublishStep={store.confirmPublishStep}
+            onCreateSupplementalCall={store.createSupplementalCall}
+            onApproveSupplementalCallStep={store.approveSupplementalCallStep}
           />
         )}
 
-        {!extraView && safeActiveMenu === 'nhap_hoc' && permissions.canReadBusinessData && (
+        {safeActiveMenu === 'nhap_hoc' && permissions.canReadBusinessData && (
           <NhapHocModule
             db={store.db}
             currentUser={currentUser}
@@ -237,6 +240,8 @@ export default function App() {
             offlineQueue={store.offlineQueue}
             unsynced24hStatus={store.unsynced24hStatus}
             lastSyncedAtMs={store.lastSyncedAtMs}
+            requestedSubTab={activeSubTab}
+            onSubTabChange={(sub) => setActiveSubTab(sub)}
             onToggleOfflineMode={store.toggleOfflineMode}
             onSyncOfflineQueue={store.syncOfflineQueue}
             onResendOfflineOp={store.resendOfflineOperation}
@@ -251,7 +256,7 @@ export default function App() {
           />
         )}
 
-        {!extraView && safeActiveMenu === 'bao_cao' && permissions.canReadBusinessData && (
+        {safeActiveMenu === 'bao_cao' && permissions.canReadBusinessData && (
           <BaoCaoDssModule
             db={store.db}
             systemDate={store.systemDate}
@@ -266,7 +271,24 @@ export default function App() {
           />
         )}
 
-        {!extraView && safeActiveMenu === 'quan_tri' && (
+        {isQuanTriChucNang && (
+          <ChucNangTrangThaiPage
+            currentRole={currentUser.MaNhom}
+            onNavigateMenu={handleSelectMenu}
+            onOpenPublicLookup={() => setPublicLookupOpen(true)}
+          />
+        )}
+
+        {isQuanTriDemo && (
+          <KichBanDemoPage
+            currentRole={currentUser.MaNhom}
+            onNavigateMenu={handleSelectMenu}
+            onOpenPublicLookup={() => setPublicLookupOpen(true)}
+            onResetToDemoState={store.restoreSeedData}
+          />
+        )}
+
+        {safeActiveMenu === 'quan_tri' && !isQuanTriChucNang && !isQuanTriDemo && (
           <QuanTriModule
             db={store.db}
             currentUser={currentUser}
@@ -276,6 +298,8 @@ export default function App() {
             runtimeAlerts={store.runtimeAlerts}
             isAuditTamperedDemo={store.isAuditTamperedDemo}
             permissions={permissions}
+            requestedSubTab={activeSubTab}
+            onSubTabChange={(sub) => setActiveSubTab(sub)}
             onAddUser={store.addUser}
             onUpdateUser={store.updateUserRoleOrStatus}
             onUpdateThamSo={store.updateThamSo}

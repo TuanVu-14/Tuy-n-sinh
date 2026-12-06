@@ -1,13 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import {
-  AlertTriangle,
-  ArrowLeft,
-  CheckCircle2,
-  Clock,
-  Lock,
-  Search,
-  ShieldCheck,
-} from 'lucide-react';
+import { ArrowLeft, Clock, Search } from 'lucide-react';
 import type { DatabaseState } from '../types/schema';
 import { LABELS_GIOITINH, LABELS_VUNG } from '../types/schema';
 import {
@@ -19,6 +11,7 @@ import {
   type PublicPublishedResult,
 } from '../utils/publicLookupEngine';
 import { AcademyEmblem } from './AcademyEmblem';
+import { ErrorBanner, FieldError, UI, formatDateVN, formatScore } from './ui/AdminUi';
 
 interface PublicLookupPortalProps {
   db: DatabaseState;
@@ -42,14 +35,13 @@ function loadTimestamps(): number[] {
 
 export function PublicLookupPortal({
   db,
-  systemDate,
   onBack,
-  backLabel = 'Quay lại Đăng nhập hệ thống',
+  backLabel = 'Quay lại',
 }: PublicLookupPortalProps) {
   const [query, setQuery] = useState('');
-  const [birthYear, setBirthYear] = useState('');
+  const [touched, setTouched] = useState(false);
   const [timestamps, setTimestamps] = useState<number[]>(() => loadTimestamps());
-  const [results, setResults] = useState<PublicPublishedResult[] | null>(null);
+  const [result, setResult] = useState<PublicPublishedResult | null | undefined>(undefined);
   const [lastQuery, setLastQuery] = useState('');
   const [rateLimitError, setRateLimitError] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -80,10 +72,13 @@ export function PublicLookupPortal({
     return () => window.clearInterval(id);
   }, [activeTimestamps.length]);
 
-  const runSearch = (rawQuery: string, rawYear: string) => {
+  const inputError =
+    touched && !query.trim() ? 'Vui lòng nhập Mã hồ sơ (VD: HS26-0001).' : null;
+
+  const runSearch = (rawQuery: string) => {
     const trimmed = rawQuery.trim();
     if (!trimmed) {
-      setRateLimitError('Vui lòng nhập Mã hồ sơ (ví dụ HS26-0001) hoặc 4 số cuối CCCD.');
+      setTouched(true);
       return;
     }
 
@@ -105,20 +100,20 @@ export function PublicLookupPortal({
 
     if (!check.allowed) {
       setRateLimitError(
-        `Vượt giới hạn tần suất tra cứu công khai (${check.maxRequests} lượt / 60 giây). Vui lòng thử lại sau ${check.retryAfterSeconds} giây.`
+        `Vượt giới hạn ${check.maxRequests} lượt / 60 giây. Thử lại sau ${check.retryAfterSeconds} giây.`
       );
       return;
     }
 
     setRateLimitError(null);
     setLastQuery(trimmed);
-    const matched = lookupPublicResult(kqCongBo, trimmed, rawYear);
-    setResults(matched);
+    const matched = lookupPublicResult(kqCongBo, trimmed, '');
+    setResult(matched[0] ?? null);
   };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    runSearch(query, birthYear);
+    runSearch(query);
   };
 
   const handleResetQuotaForDemo = () => {
@@ -132,26 +127,28 @@ export function PublicLookupPortal({
   };
 
   return (
-    <div className="min-h-screen bg-[#EEF2EF] flex flex-col">
-      {/* Header */}
-      <header className="bg-[#142E22] text-white border-b border-[#0E2219]">
-        <div className="max-w-5xl mx-auto px-6 py-4 flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-3.5">
-            <AcademyEmblem className="w-10 h-10 shrink-0" />
-            <div>
-              <p className="text-[11px] font-medium text-[#DFC178] uppercase tracking-wider">
-                Học viện Kỹ thuật Quân sự
-              </p>
-              <h1 className="text-base sm:text-lg font-bold tracking-tight text-white">
-                Tra cứu Kết quả Tuyển sinh
-              </h1>
+    <div className="min-h-screen bg-[#F4F6F5] flex flex-col text-[#1F2937]">
+      {/* Top 28px banner */}
+      <div className="h-7 px-4 bg-[#E5E7EB] border-b border-[#D1D5DB] text-[#1F2937] text-[12px] font-semibold flex items-center justify-center tracking-wide">
+        DỮ LIỆU GIẢ LẬP
+      </div>
+
+      {/* Standalone Slim Header (NO left sidebar) */}
+      <header className="h-14 bg-[#1F3D2B] text-white border-b border-[#162C1F]">
+        <div className="max-w-2xl mx-auto h-full px-4 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <AcademyEmblem className="w-7 h-7 shrink-0" />
+            <div className="min-w-0">
+              <div className="text-[14px] font-bold tracking-tight truncate">
+                HVKTQS — Tra cứu công khai
+              </div>
             </div>
           </div>
 
           <button
             type="button"
             onClick={onBack}
-            className="h-9 px-3.5 text-xs font-semibold text-white bg-white/10 hover:bg-white/15 border border-white/15 rounded-md inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            className="h-8 px-3 text-[13px] font-medium text-white bg-white/10 hover:bg-white/20 rounded-[6px] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
             <span>{backLabel}</span>
@@ -159,86 +156,61 @@ export function PublicLookupPortal({
         </div>
       </header>
 
-      {/* Main Content */}
-      <main className="flex-1 max-w-5xl w-full mx-auto px-6 py-8 space-y-6">
-        {/* Search Card */}
-        <section className="bg-white border border-slate-200 rounded-lg p-6">
-          <div className="flex flex-wrap items-center justify-between gap-4 pb-4 mb-5 border-b border-slate-100">
-            <h2 className="text-lg font-bold text-slate-900">
-              Tra cứu kết quả đợt DOT2026
-            </h2>
-
-            {/* Rate Limiter Badge */}
+      {/* Main Content: 1 Input + 1 Result Card */}
+      <main className="flex-1 max-w-2xl w-full mx-auto px-4 py-10 space-y-5">
+        <section className={`${UI.card} p-6 space-y-4`}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h1 className="text-[20px] font-semibold text-[#1F2937]">
+              Tra cứu kết quả tuyển sinh
+            </h1>
             <div
-              className={`px-3 py-1.5 rounded border text-xs font-mono flex items-center gap-2 ${
+              className={`px-2.5 py-1 rounded-[4px] border text-[12px] font-mono tabular-nums inline-flex items-center gap-1.5 ${
                 isBlocked
-                  ? 'bg-[#FEF2F2] border-[#FECACA] text-[#B91C1C] font-bold'
-                  : 'bg-[#F4F7F5] border-[#CFDAD3] text-[#1B3B2B]'
+                  ? 'bg-[#FEF2F2] border-[#FECACA] text-[#B91C1C] font-semibold'
+                  : 'bg-[#F9FAFB] border-[#E5E7EB] text-[#374151]'
               }`}
             >
               <Clock className="w-3.5 h-3.5 shrink-0" />
               {isBlocked ? (
-                <span>Tạm chặn: chờ {retrySeconds}s (5/5 lượt)</span>
+                <span>Chờ {retrySeconds}s</span>
               ) : (
                 <span>
-                  Hạn mức: {remainingQuota}/{PUBLIC_LOOKUP_MAX_REQUESTS} lượt / 60s
+                  {remainingQuota}/{PUBLIC_LOOKUP_MAX_REQUESTS} lượt / 60s
                 </span>
               )}
             </div>
           </div>
 
-          <form onSubmit={handleSubmit} className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
-            <div className="md:col-span-6">
-              <label
-                htmlFor="public-lookup-query"
-                className="block text-xs font-semibold text-[#23332B] mb-1"
-              >
-                Mã hồ sơ hoặc 4 số cuối CCCD *
+          <form onSubmit={handleSubmit} noValidate className="flex items-start gap-2">
+            <div className="flex-1">
+              <label htmlFor="public-lookup-mahs" className="sr-only">
+                Mã hồ sơ
               </label>
               <input
-                id="public-lookup-query"
+                id="public-lookup-mahs"
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="VD: HS26-0001 hoặc 0021"
-                className="w-full h-10 px-3 text-sm font-mono bg-white border border-[#C6D1CA] rounded text-[#111C17] focus:outline-none focus:border-[#1B3B2B]"
+                onBlur={() => setTouched(true)}
+                placeholder="Nhập mã hồ sơ (VD: HS2026001)"
+                className={`${inputError ? UI.inputError : UI.input} w-full h-10 font-mono placeholder:font-sans`}
               />
+              <FieldError message={inputError} />
             </div>
 
-            <div className="md:col-span-3">
-              <label
-                htmlFor="public-lookup-year"
-                className="block text-xs font-semibold text-[#23332B] mb-1"
-              >
-                Năm sinh (tùy chọn)
-              </label>
-              <input
-                id="public-lookup-year"
-                type="text"
-                maxLength={4}
-                value={birthYear}
-                onChange={(e) => setBirthYear(e.target.value.replace(/\D/g, '').slice(0, 4))}
-                placeholder="VD: 2008"
-                className="w-full h-10 px-3 text-sm font-mono bg-white border border-[#C6D1CA] rounded text-[#111C17] focus:outline-none focus:border-[#1B3B2B]"
-              />
-            </div>
-
-            <div className="md:col-span-3">
-              <button
-                type="submit"
-                disabled={isBlocked}
-                className="w-full h-10 px-4 text-sm font-semibold text-white bg-[#1B3B2B] hover:bg-[#142D20] rounded inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                <Search className="w-4 h-4" />
-                <span>Tra cứu ngay</span>
-              </button>
-            </div>
+            <button
+              type="submit"
+              disabled={isBlocked || !query.trim()}
+              className="h-10 px-4 text-[14px] font-medium text-white bg-[#1F3D2B] hover:bg-[#173021] rounded-[6px] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 whitespace-nowrap"
+            >
+              <Search className="w-4 h-4" />
+              <span>Tra cứu</span>
+            </button>
           </form>
 
-          {/* Quick Demo Sample Chips */}
           {sampleSuggestions.length > 0 && (
-            <div className="mt-4 pt-3 border-t border-[#EDF1EE] flex flex-wrap items-center gap-2 text-xs">
-              <span className="text-[#55665C] font-medium">Mã mẫu trong KQ_CONGBO:</span>
+            <div className="flex flex-wrap items-center gap-2 text-[12px]">
+              <span className="text-[#4B5563]">Mã mẫu:</span>
               {sampleSuggestions.map((s) => (
                 <button
                   key={s.MaHS}
@@ -246,172 +218,95 @@ export function PublicLookupPortal({
                   disabled={isBlocked}
                   onClick={() => {
                     setQuery(s.MaHS);
-                    setBirthYear('');
-                    runSearch(s.MaHS, '');
+                    setTouched(false);
+                    runSearch(s.MaHS);
                   }}
-                  className="px-2.5 py-1 font-mono text-[11px] bg-[#F4F7F5] hover:bg-[#E4EEE8] text-[#1B3B2B] border border-[#CFDAD3] rounded cursor-pointer disabled:opacity-50"
+                  className="px-2 py-0.5 font-mono text-[12px] bg-[#F9FAFB] hover:bg-[#E5E7EB] text-[#1F3D2B] border border-[#D1D5DB] rounded-[4px] cursor-pointer disabled:opacity-45"
                 >
-                  {s.MaHS} ({s.KetQuaCongBo})
+                  {s.MaHS}
                 </button>
               ))}
               {isBlocked && (
                 <button
                   type="button"
                   onClick={handleResetQuotaForDemo}
-                  className="ml-auto text-[11px] underline text-[#991B1B] hover:text-[#7F1D1D] cursor-pointer"
+                  className="ml-auto text-[12px] underline text-[#B91C1C] cursor-pointer"
                 >
-                  Đặt lại bộ đếm tần suất (demo)
+                  Đặt lại giới hạn
                 </button>
               )}
             </div>
           )}
 
-          {rateLimitError && (
-            <div
-              role="alert"
-              className="mt-4 p-3.5 bg-[#FEF2F2] border border-[#FECACA] rounded text-xs text-[#991B1B] flex items-start gap-2"
-            >
-              {isBlocked ? (
-                <Lock className="w-4 h-4 shrink-0 mt-0.5 text-[#B91C1C]" />
-              ) : (
-                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-[#B91C1C]" />
-              )}
-              <span>{rateLimitError}</span>
-            </div>
-          )}
+          {rateLimitError && <ErrorBanner message={rateLimitError} />}
         </section>
 
-        {/* Search Results */}
-        {results !== null && (
-          <section className="bg-white border border-[#D4DCD7] rounded-md overflow-hidden">
-            <div className="px-5 py-3.5 bg-[#F4F7F5] border-b border-[#DCE4DF] flex items-center justify-between gap-2">
-              <h3 className="text-sm font-bold text-[#111C17]">
-                Kết quả tra cứu cho <span className="font-mono text-[#1B3B2B]">{lastQuery}</span>
-              </h3>
-              <span className="text-xs font-mono text-[#4F5F56]">
-                Tìm thấy {results.length} bản ghi trong KQ_CONGBO
-              </span>
-            </div>
-
-            {results.length === 0 ? (
-              <div className="p-8 text-center text-sm text-[#55665C]">
-                Không tìm thấy kết quả công bố khớp với thông tin đã nhập trong bản{' '}
-                <span className="font-mono font-semibold">KQ_CONGBO</span>.
+        {/* Single Result Card */}
+        {result !== undefined && (
+          <section className={`${UI.card} p-6`}>
+            {result === null ? (
+              <div className="text-center py-4 text-[14px] text-[#4B5563]">
+                Không tìm thấy kết quả cho mã <strong className="font-mono text-[#1F2937]">{lastQuery}</strong>.
               </div>
             ) : (
-              <div className="divide-y divide-[#E5EAE7]">
-                {results.map((item) => (
-                  <div key={item.MaHS} className="p-5 space-y-3">
-                    <div className="flex flex-wrap items-start justify-between gap-3">
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <span className="font-mono text-sm font-bold text-[#1B3B2B]">
-                            {item.MaHS}
-                          </span>
-                          <span className="text-sm font-bold text-[#111C17]">{item.HoTenChe}</span>
-                          <span className="text-xs font-mono text-[#5C6E64]">
-                            (Tên đã che bảo mật)
-                          </span>
-                        </div>
-                        <div className="text-xs text-[#4F5F56] mt-1 font-mono">
-                          CCCD: {item.CCCD_Masked} · Năm sinh: {item.NamSinh} ·{' '}
-                          {LABELS_GIOITINH[item.GioiTinh]} · {LABELS_VUNG[item.MaVung]}
-                        </div>
-                      </div>
-
-                      <span
-                        className={`px-3 py-1 text-xs font-bold rounded border inline-flex items-center gap-1.5 ${
-                          item.KetQuaCongBo === 'TRUNG_TUYEN'
-                            ? 'bg-[#ECFDF5] text-[#065F46] border-[#A7F3D0]'
-                            : item.KetQuaCongBo === 'DU_BI'
-                              ? 'bg-[#FFFBEB] text-[#B45309] border-[#FDE68A]'
-                              : 'bg-[#F3F4F6] text-[#374151] border-[#D1D5DB]'
-                        }`}
-                      >
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        <span>{item.TrangThaiChiTiet}</span>
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-[#E5E7EB]">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono text-[15px] font-bold text-[#1F3D2B]">
+                        {result.MaHS}
+                      </span>
+                      <span className="text-[15px] font-semibold text-[#1F2937]">
+                        {result.HoTenChe}
                       </span>
                     </div>
-
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-[#FAFBF9] border border-[#E2E8E4] rounded p-3 text-xs">
-                      <div>
-                        <div className="text-[#5C6E64]">Ngành đăng ký</div>
-                        <div className="font-semibold text-[#111C17] mt-0.5">
-                          {item.MaNganh} – {item.TenNganh}
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-[#5C6E64]">Tổ hợp / Điểm xét tuyển</div>
-                        <div className="font-mono font-bold text-[#1B3B2B] mt-0.5 tabular-nums">
-                          {item.ToHop} · {item.DiemXetTuyen.toFixed(2)} đ
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-[#5C6E64]">Điểm chuẩn nhóm</div>
-                        <div className="font-mono font-semibold text-[#111C17] mt-0.5 tabular-nums">
-                          {item.DiemChuanNhom !== null ? `${item.DiemChuanNhom.toFixed(2)} đ` : '—'}
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-[#5C6E64]">Quyết định công bố</div>
-                        <div className="font-mono text-[#111C17] mt-0.5">
-                          {item.SoQuyetDinh} ({item.NgayCongBo})
-                        </div>
-                      </div>
+                    <div className="text-[13px] text-[#4B5563] mt-1 font-mono">
+                      CCCD: {result.CCCD_Masked} · {result.NamSinh} · {LABELS_GIOITINH[result.GioiTinh]} · {LABELS_VUNG[result.MaVung]}
                     </div>
                   </div>
-                ))}
+
+                  <span
+                    className={`px-2.5 py-1 text-[12px] font-semibold rounded-[4px] ${
+                      result.KetQuaCongBo === 'TRUNG_TUYEN'
+                        ? 'bg-[#DCFCE7] text-[#166534]'
+                        : result.KetQuaCongBo === 'DU_BI'
+                          ? 'bg-[#FEF3C7] text-[#92400E]'
+                          : 'bg-[#F3F4F6] text-[#374151]'
+                    }`}
+                  >
+                    {result.TrangThaiChiTiet}
+                  </span>
+                </div>
+
+                <dl className="grid grid-cols-2 gap-4 text-[13px]">
+                  <div>
+                    <dt className="text-[#4B5563]">Ngành đăng ký</dt>
+                    <dd className="font-medium text-[#1F2937] mt-0.5">
+                      {result.MaNganh} – {result.TenNganh}
+                    </dd>
+                  </div>
+                  <div className="text-right">
+                    <dt className="text-[#4B5563]">Tổ hợp / Điểm xét tuyển</dt>
+                    <dd className="font-mono font-bold text-[#1F3D2B] mt-0.5 tabular-nums">
+                      {result.ToHop} · {formatScore(result.DiemXetTuyen)}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-[#4B5563]">Số quyết định</dt>
+                    <dd className="font-mono text-[#1F2937] mt-0.5">{result.SoQuyetDinh}</dd>
+                  </div>
+                  <div className="text-right">
+                    <dt className="text-[#4B5563]">Điểm chuẩn / Ngày công bố</dt>
+                    <dd className="font-mono text-[#1F2937] mt-0.5 tabular-nums">
+                      {result.DiemChuanNhom !== null ? formatScore(result.DiemChuanNhom) : '—'} ·{' '}
+                      {formatDateVN(result.NgayCongBo)}
+                    </dd>
+                  </div>
+                </dl>
               </div>
             )}
           </section>
         )}
-
-        {/* Read-only KQ_CONGBO Projection Preview Table (Top 8 masked rows) */}
-        <section className="bg-white border border-[#D4DCD7] rounded-md overflow-hidden">
-          <div className="px-5 py-3.5 border-b border-[#E5EAE7] flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 className="text-sm font-bold text-[#111C17]">
-                Bản chiếu công khai KQ_CONGBO (Minh họa 8 dòng đầu — đã che họ tên &amp; CCCD)
-              </h3>
-              <p className="text-xs text-[#55665C] mt-0.5">
-                Không có trường địa chỉ, lý lịch, sức khỏe hay CCCD nguyên bản trong bản chiếu này.
-              </p>
-            </div>
-            <span className="text-xs font-mono text-[#1B3B2B] bg-[#EEF4F0] px-2.5 py-1 rounded border border-[#CFE0D6]">
-              Tổng công bố: {kqCongBo.length} bản ghi
-            </span>
-          </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs border-collapse">
-              <thead>
-                <tr className="bg-[#F4F7F5] border-b border-[#DCE4DF] text-left font-semibold text-[#3C4D43]">
-                  <th className="py-2 px-3">Mã HS</th>
-                  <th className="py-2 px-3">Họ tên (đã che)</th>
-                  <th className="py-2 px-3">CCCD (che)</th>
-                  <th className="py-2 px-3">Ngành / Vùng</th>
-                  <th className="py-2 px-3 text-right">ĐXT</th>
-                  <th className="py-2 px-3">Kết quả công bố</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#EAEFEA]">
-                {kqCongBo.slice(0, 8).map((r) => (
-                  <tr key={r.MaHS} className="hover:bg-[#F9FBFA]">
-                    <td className="py-2 px-3 font-mono font-semibold text-[#1B3B2B]">{r.MaHS}</td>
-                    <td className="py-2 px-3 font-medium text-[#111C17]">{r.HoTenChe}</td>
-                    <td className="py-2 px-3 font-mono text-[#55665C]">{r.CCCD_Masked}</td>
-                    <td className="py-2 px-3">
-                      {r.MaNganh} ({r.MaVung === 'MienBac' ? 'Bắc' : 'Nam'})
-                    </td>
-                    <td className="py-2 px-3 text-right font-mono font-bold tabular-nums">
-                      {r.DiemXetTuyen.toFixed(2)}
-                    </td>
-                    <td className="py-2 px-3 font-medium text-[#23332B]">{r.KetQuaCongBo}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
       </main>
     </div>
   );

@@ -4,6 +4,7 @@ import QRCode from 'qrcode';
 import type { HOSO, THISINH_BM, THISINH_CB } from '../../../types/schema';
 import { LABELS_GIOITINH, LABELS_VUNG } from '../../../types/schema';
 import { buildAdmissionNoticeQrPayload } from '../../../utils/qrLookup';
+import { formatDateVN } from '../../ui/AdminUi';
 
 interface AdmissionNoticeModalProps {
   hoso: HOSO;
@@ -65,7 +66,7 @@ export function AdmissionNoticeModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/55 overflow-y-auto no-print"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/55 overflow-y-auto"
       role="dialog"
       aria-modal="true"
       aria-labelledby="gbnh-preview-title"
@@ -110,7 +111,7 @@ export function AdmissionNoticeModal({
         </div>
 
         {/* Official Printable Sheet */}
-        <div className="mta-print-sheet p-5 sm:p-6 bg-white text-[#111] space-y-3.5 max-h-[84vh] overflow-y-auto text-[13px] leading-snug">
+        <div className="mta-print-sheet mta-admin-serif print-a4-portrait p-5 sm:p-6 bg-white text-[#111] space-y-3.5 max-h-[84vh] overflow-y-auto text-[13px] leading-snug">
           {/* PHẦN ĐẦU */}
           <div className="grid grid-cols-2 gap-4 text-center">
             <div>
@@ -163,7 +164,7 @@ export function AdmissionNoticeModal({
                 Mã hồ sơ (MaHS): <strong className="font-mono">{hoso.MaHS}</strong>
               </div>
               <div>
-                Ngày sinh: <strong className="font-mono">{tsCb.NgaySinh}</strong> · Giới tính:{' '}
+                Ngày sinh: <strong className="font-mono">{formatDateVN(tsCb.NgaySinh)}</strong> · Giới tính:{' '}
                 <strong>{LABELS_GIOITINH[tsCb.GioiTinh]}</strong>
               </div>
               <div>
@@ -256,6 +257,11 @@ export function AdmissionNoticeModal({
               <div className="h-9" />
               <div className="font-bold text-[13px]">Thiếu tướng Nguyễn Văn Hùng</div>
             </div>
+          </div>
+
+          <div className="pt-3 border-t border-black/15 flex items-center justify-between text-[10px] text-black/50">
+            <span>Nơi nhận: Thí sinh; Ban Tiếp nhận; Lưu HĐTS.</span>
+            <span className="uppercase tracking-widest">MẪU – DỮ LIỆU GIẢ LẬP</span>
           </div>
         </div>
       </div>

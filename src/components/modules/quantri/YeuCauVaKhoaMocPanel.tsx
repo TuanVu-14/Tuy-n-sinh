@@ -5,11 +5,8 @@ import {
   Clock,
   Download,
   Lock,
-  PlusCircle,
-  ShieldAlert,
-  ShieldCheck,
+  Plus,
   Unlock,
-  UserCheck,
 } from 'lucide-react';
 import type {
   DatabaseState,
@@ -19,6 +16,15 @@ import type {
 } from '../../../types/schema';
 import { countTotalExportRecords } from '../../../utils/securityMonitor';
 import { StepUpAuthModal } from '../../StepUpAuthModal';
+import {
+  ConfirmDialog,
+  EmptyTableRow,
+  ErrorBanner,
+  FieldError,
+  RightDrawer,
+  UI,
+  formatDateVN,
+} from '../../ui/AdminUi';
 
 interface YeuCauVaKhoaMocPanelProps {
   db: DatabaseState;
@@ -48,12 +54,18 @@ interface YeuCauVaKhoaMocPanelProps {
 }
 
 const LOAI_YEU_CAU_OPTIONS: { value: LoaiYeuCauThayDoi; label: string }[] = [
-  { value: 'BO_SUNG_GIAY_TO', label: 'Bổ sung giấy tờ sơ tuyển' },
-  { value: 'DIEU_CHINH_DIEM', label: 'Điều chỉnh điểm / đối tượng ưu tiên' },
-  { value: 'CHINH_SUA_THONG_TIN', label: 'Chỉnh sửa thông tin hồ sơ' },
-  { value: 'MO_KHOA_HO_SO', label: 'Đề nghị mở khóa mốc / hồ sơ' },
-  { value: 'HUY_HO_SO', label: 'Đề nghị hủy hồ sơ (chuyển DA_HUY)' },
+  { value: 'BO_SUNG_GIAY_TO', label: 'Bổ sung giấy tờ' },
+  { value: 'DIEU_CHINH_DIEM', label: 'Điều chỉnh điểm / ưu tiên' },
+  { value: 'CHINH_SUA_THONG_TIN', label: 'Chỉnh sửa thông tin' },
+  { value: 'MO_KHOA_HO_SO', label: 'Mở khóa mốc / hồ sơ' },
+  { value: 'HUY_HO_SO', label: 'Hủy hồ sơ (DA_HUY)' },
 ];
+
+const STATUS_LABEL: Record<string, { label: string; cls: string }> = {
+  CHO_DUYET: { label: 'Chờ duyệt', cls: 'bg-[#FEF3C7] text-[#92400E]' },
+  DA_DUYET: { label: 'Đã duyệt', cls: 'bg-[#DCFCE7] text-[#166534]' },
+  TU_CHOI: { label: 'Từ chối', cls: 'bg-[#FEE2E2] text-[#B91C1C]' },
+};
 
 export function YeuCauVaKhoaMocPanel({
   db,
@@ -69,23 +81,47 @@ export function YeuCauVaKhoaMocPanel({
   onSimulateSessionExpire,
   onExportBackup,
 }: YeuCauVaKhoaMocPanelProps) {
-  // New YEUCAU_THAYDOI form
+  const [statusFilter, setStatusFilter] = useState<'ALL' | 'CHO_DUYET' | 'DA_DUYET' | 'TU_CHOI'>(
+    'ALL'
+  );
+  const [searchQuery, setSearchQuery] = useState('');
+
+  // Drawer create form
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [maHSInput, setMaHSInput] = useState(db.HOSO[0]?.MaHS ?? 'HS26-0001');
   const [loaiYeuCau, setLoaiYeuCau] = useState<LoaiYeuCauThayDoi>('CHINH_SUA_THONG_TIN');
   const [noiDung, setNoiDung] = useState('');
-  const [sodFeedback, setSodFeedback] = useState<{
-    type: 'error' | 'success';
-    text: string;
-  } | null>(null);
+  const [touched, setTouched] = useState<Record<string, boolean>>({});
 
-  // Optional alternate approver inline state for smooth defense demo
+  const formErrors = useMemo(() => {
+    const errs: Record<string, string> = {};
+    if (!maHSInput.trim()) errs.maHS = 'Vui lòng nhập mã hồ sơ.';
+    if (noiDung.trim().length < 5) errs.noiDung = 'Nhập nội dung đề xuất (tối thiểu 5 ký tự).';
+    return errs;
+  }, [maHSInput, noiDung]);
+
+  const isFormValid = Object.keys(formErrors).length === 0;
+
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [infoMsg, setInfoMsg] = useState<string | null>(null);
+
+  // Confirm Dialog for Duyệt / Từ chối / Khóa mốc / Xuất hàng loạt
+  const [pendingDecision, setPendingDecision] = useState<{
+    maYC: string;
+    decision: 'DA_DUYET' | 'TU_CHOI';
+  } | null>(null);
+  const [pendingLockMoc, setPendingLockMoc] = useState<{ maMoc: string; tenMoc: string } | null>(
+    null
+  );
+
+  // Optional alternate approver inline state
   const [altTargetMaYC, setAltTargetMaYC] = useState<string | null>(null);
   const [altUsername, setAltUsername] = useState(
     db.NGUOIDUNG.find((u) => u.MaND !== currentUser.MaND)?.TenDangNhap ?? 'phongdaotao'
   );
   const [altPassword, setAltPassword] = useState('');
 
-  // Step-Up Auth Modal state (unlock milestone or bulk export)
+  // Step-Up Auth Modal
   const [stepUpRequest, setStepUpRequest] = useState<{
     actionType: 'MO_KHOA_HO_SO' | 'XUAT_HANG_LOAT';
     summary: string;
@@ -104,395 +140,330 @@ export function YeuCauVaKhoaMocPanel({
     return { total: failed.length, anonymized, pending: failed.length - anonymized };
   }, [db.HOSO, db.THISINH_CB]);
 
+  const filteredRequests = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return db.YEUCAU_THAYDOI.filter((yc) => {
+      if (statusFilter !== 'ALL' && yc.TrangThai !== statusFilter) return false;
+      if (q) {
+        const hay = `${yc.MaYC} ${yc.MaHS} ${yc.NoiDung} ${yc.NguoiGui} ${yc.NguoiDuyet ?? ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [db.YEUCAU_THAYDOI, searchQuery, statusFilter]);
+
   const mins = Math.floor(sessionRemainingSeconds / 60);
   const secs = sessionRemainingSeconds % 60;
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
+      {errorMsg && <ErrorBanner message={errorMsg} onRetry={() => setErrorMsg(null)} />}
+      {infoMsg && (
+        <div
+          role="status"
+          className="px-3.5 py-2 bg-[#F0FDF4] border border-[#BBF7D0] rounded-[6px] text-[13px] text-[#166534] flex items-center justify-between gap-3"
+        >
+          <span>{infoMsg}</span>
+          <button
+            type="button"
+            onClick={() => setInfoMsg(null)}
+            className="text-[12px] font-medium underline cursor-pointer"
+          >
+            Đóng
+          </button>
+        </div>
+      )}
+
       {/* ==================================================================== */}
-      {/* 1. MÀN HÌNH YEUCAU_THAYDOI (PHÂN TÁCH NHIỆM VỤ SoD)                 */}
+      {/* 1. YEUCAU_THAYDOI (SoD: Người đề xuất ≠ Người duyệt)                 */}
       {/* ==================================================================== */}
-      <section className="bg-white border border-[#D4DCD7] rounded-md overflow-hidden">
-        <div className="px-5 py-4 border-b border-[#E5EAE7] flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <h3 className="text-sm font-bold text-[#111C17] flex items-center gap-2">
-              <UserCheck className="w-4 h-4 text-[#1B3B2B]" />
-              <span>
-                1. Quản lý Yêu cầu Thay đổi (YEUCAU_THAYDOI) — Nguyên tắc SoD (Người đề xuất ≠
-                Người duyệt)
-              </span>
-            </h3>
-            <p className="text-xs text-[#55665C] mt-0.5">
-              Mọi yêu cầu chỉnh sửa/mở khóa/hủy hồ sơ đều phải qua quy trình đề xuất – phê duyệt độc
-              lập. Hệ thống tự động <strong>từ chối tự duyệt</strong> và ghi nhật ký SHA-256.
-            </p>
-          </div>
-          <span className="font-mono text-xs font-semibold text-[#1B3B2B]">
-            Tổng: {db.YEUCAU_THAYDOI.length} yêu cầu · Chờ duyệt:{' '}
-            {db.YEUCAU_THAYDOI.filter((y) => y.TrangThai === 'CHO_DUYET').length}
-          </span>
+      <section className="space-y-3">
+        <div className={UI.filterBar}>
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Tìm mã YC, mã HS, người đề xuất..."
+            className={`${UI.input} w-60`}
+          />
+          <select
+            aria-label="Lọc trạng thái yêu cầu"
+            value={statusFilter}
+            onChange={(e) =>
+              setStatusFilter(e.target.value as 'ALL' | 'CHO_DUYET' | 'DA_DUYET' | 'TU_CHOI')
+            }
+            className={UI.select}
+          >
+            <option value="ALL">Tất cả trạng thái ({db.YEUCAU_THAYDOI.length})</option>
+            <option value="CHO_DUYET">
+              Chờ duyệt ({db.YEUCAU_THAYDOI.filter((y) => y.TrangThai === 'CHO_DUYET').length})
+            </option>
+            <option value="DA_DUYET">Đã duyệt</option>
+            <option value="TU_CHOI">Từ chối</option>
+          </select>
+
+          <button
+            type="button"
+            disabled={accountExpiry.expired}
+            onClick={() => {
+              setTouched({});
+              setDrawerOpen(true);
+            }}
+            className={`${UI.btnPrimary} ml-auto`}
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>Tạo yêu cầu</span>
+          </button>
         </div>
 
-        {/* Create Change Request Form */}
-        <form
-          onSubmit={async (e) => {
-            e.preventDefault();
-            setSodFeedback(null);
-            const res = await onCreateYeuCau({
-              MaHS: maHSInput,
-              LoaiYeuCau: loaiYeuCau,
-              NoiDung: noiDung,
-            });
-            if (res.ok) {
-              setNoiDung('');
-              setSodFeedback({
-                type: 'success',
-                text: `Đã tạo ${res.maYC} bởi ${currentUser.HoTen} (${currentUser.MaND}). Hãy bấm "Duyệt" ngay bên dưới để kiểm chứng hệ thống từ chối tự duyệt!`,
-              });
-            } else {
-              setSodFeedback({ type: 'error', text: res.error });
-            }
-          }}
-          className="px-5 py-4 bg-[#F7F9F8] border-b border-[#E5EAE7] flex flex-wrap items-end gap-3"
-        >
-          <div className="w-40">
-            <label htmlFor="yc-mahs" className="block text-xs font-medium text-[#36473E] mb-1">
-              Mã hồ sơ (MaHS)
-            </label>
-            <input
-              id="yc-mahs"
-              type="text"
-              required
-              value={maHSInput}
-              onChange={(e) => setMaHSInput(e.target.value)}
-              placeholder="HS26-0001"
-              className="w-full h-9 px-2.5 text-xs font-mono bg-white border border-[#C6D1CA] rounded"
-            />
-          </div>
-          <div className="w-56">
-            <label htmlFor="yc-loai" className="block text-xs font-medium text-[#36473E] mb-1">
-              Loại yêu cầu
-            </label>
-            <select
-              id="yc-loai"
-              value={loaiYeuCau}
-              onChange={(e) => setLoaiYeuCau(e.target.value as LoaiYeuCauThayDoi)}
-              className="w-full h-9 px-2.5 text-xs bg-white border border-[#C6D1CA] rounded"
-            >
-              {LOAI_YEU_CAU_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="flex-1 min-w-[220px]">
-            <label htmlFor="yc-noidung" className="block text-xs font-medium text-[#36473E] mb-1">
-              Nội dung đề xuất thay đổi <span className="text-[#B91C1C]">*</span>
-            </label>
-            <input
-              id="yc-noidung"
-              type="text"
-              required
-              value={noiDung}
-              onChange={(e) => setNoiDung(e.target.value)}
-              placeholder="VD: Đề nghị cập nhật điểm phúc khảo môn Toán theo biên bản..."
-              className="w-full h-9 px-3 text-xs bg-white border border-[#C6D1CA] rounded"
-            />
-          </div>
-          <button
-            type="submit"
-            disabled={accountExpiry.expired}
-            className="h-9 px-4 bg-[#1B3B2B] hover:bg-[#142D20] text-white text-xs font-semibold rounded flex items-center gap-1.5 cursor-pointer disabled:opacity-40 whitespace-nowrap"
-          >
-            <PlusCircle className="w-3.5 h-3.5" />
-            <span>Gửi yêu cầu mới</span>
-          </button>
-        </form>
-
-        {/* Live SoD Feedback Alert */}
-        {sodFeedback && (
-          <div
-            role={sodFeedback.type === 'error' ? 'alert' : 'status'}
-            className={`mx-5 mt-4 p-3 rounded border text-xs flex items-start gap-2 ${
-              sodFeedback.type === 'error'
-                ? 'bg-[#FEF2F2] border-[#FECACA] text-[#991B1B] font-semibold'
-                : 'bg-[#F0FDF4] border-[#BBF7D0] text-[#166534]'
-            }`}
-          >
-            {sodFeedback.type === 'error' ? (
-              <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5 text-[#DC2626]" />
-            ) : (
-              <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5 text-[#15803D]" />
-            )}
-            <span>{sodFeedback.text}</span>
-          </div>
-        )}
-
-        {/* Table of YEUCAU_THAYDOI */}
-        <div className="overflow-x-auto mt-3">
-          <table className="w-full text-xs border-collapse">
-            <thead>
-              <tr className="bg-[#F4F7F5] border-y border-[#DCE3DF] text-left font-semibold text-[#3C4D43]">
-                <th className="py-2.5 px-4 whitespace-nowrap">Mã YC · MaHS</th>
-                <th className="py-2.5 px-3 whitespace-nowrap">Loại yêu cầu</th>
-                <th className="py-2.5 px-3">Nội dung đề xuất</th>
-                <th className="py-2.5 px-3 whitespace-nowrap">Người đề xuất</th>
-                <th className="py-2.5 px-3 whitespace-nowrap">Trạng thái · Người duyệt</th>
-                <th className="py-2.5 px-4 text-right whitespace-nowrap">Phê duyệt (SoD)</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#EAEFEA]">
-              {db.YEUCAU_THAYDOI.map((yc) => {
-                const isSelfProposal =
-                  (yc.NguoiGuiMaND && yc.NguoiGuiMaND === currentUser.MaND) ||
-                  yc.NguoiGui.trim().toLowerCase() === currentUser.HoTen.trim().toLowerCase();
-                return (
-                  <React.Fragment key={yc.MaYC}>
-                    <tr className={isSelfProposal && yc.TrangThai === 'CHO_DUYET' ? 'bg-[#FFFBEB]' : 'hover:bg-[#F9FBFA]'}>
-                      <td className="py-2.5 px-4 font-mono whitespace-nowrap align-top">
-                        <div className="font-bold text-[#1B3B2B]">{yc.MaYC}</div>
-                        <div className="text-[11px] text-[#55665C]">{yc.MaHS}</div>
-                      </td>
-                      <td className="py-2.5 px-3 font-mono text-[11px] text-[#36473E] whitespace-nowrap align-top">
-                        {yc.LoaiYeuCau}
-                      </td>
-                      <td className="py-2.5 px-3 text-[#1F2F27] max-w-md align-top">
-                        {yc.NoiDung}
-                      </td>
-                      <td className="py-2.5 px-3 whitespace-nowrap align-top">
-                        <div className="font-medium text-[#111C17]">{yc.NguoiGui}</div>
-                        <div className="font-mono text-[10px] text-[#607268]">
-                          {yc.NguoiGuiMaND ?? '—'} · {yc.NgayGui}
-                        </div>
-                        {isSelfProposal && yc.TrangThai === 'CHO_DUYET' && (
-                          <div className="text-[10px] font-semibold text-[#B45309] mt-0.5">
-                            Do bạn đề xuất (tự duyệt bị chặn)
-                          </div>
-                        )}
-                      </td>
-                      <td className="py-2.5 px-3 whitespace-nowrap align-top">
-                        <div
-                          className={`font-mono font-bold ${
-                            yc.TrangThai === 'DA_DUYET'
-                              ? 'text-[#15803D]'
-                              : yc.TrangThai === 'TU_CHOI'
-                                ? 'text-[#B91C1C]'
-                                : 'text-[#B45309]'
-                          }`}
-                        >
-                          {yc.TrangThai}
-                        </div>
-                        {yc.NguoiDuyet && (
-                          <div className="text-[11px] text-[#4F5F56]">
-                            {yc.NguoiDuyet} · {yc.NgayDuyet}
-                          </div>
-                        )}
-                      </td>
-                      <td className="py-2.5 px-4 text-right whitespace-nowrap align-top">
-                        {yc.TrangThai === 'CHO_DUYET' ? (
-                          <div className="inline-flex flex-wrap justify-end gap-1.5">
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                const res = await onResolveYeuCau(yc.MaYC, 'DA_DUYET');
-                                if (!res.ok) {
-                                  setSodFeedback({ type: 'error', text: res.error });
-                                } else {
-                                  setSodFeedback({
-                                    type: 'success',
-                                    text: `Đã phê duyệt ${yc.MaYC} hợp lệ (người duyệt ≠ người đề xuất).`,
-                                  });
-                                }
-                              }}
-                              className="px-2.5 py-1 text-[11px] font-semibold bg-[#1B3B2B] hover:bg-[#142D20] text-white rounded cursor-pointer"
-                            >
-                              {isSelfProposal ? 'Thử tự duyệt' : 'Duyệt'}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                const res = await onResolveYeuCau(yc.MaYC, 'TU_CHOI');
-                                if (!res.ok) {
-                                  setSodFeedback({ type: 'error', text: res.error });
-                                } else {
-                                  setSodFeedback({
-                                    type: 'success',
-                                    text: `Đã từ chối ${yc.MaYC}.`,
-                                  });
-                                }
-                              }}
-                              className="px-2.5 py-1 text-[11px] font-semibold bg-[#FEF2F2] text-[#991B1B] border border-[#FECACA] hover:bg-[#FEE2E2] rounded cursor-pointer"
-                            >
-                              Từ chối
-                            </button>
-                            {isSelfProposal && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setAltTargetMaYC((cur) => (cur === yc.MaYC ? null : yc.MaYC))
-                                }
-                                className="px-2 py-1 text-[11px] font-medium text-[#1B3B2B] bg-white border border-[#C6D1CA] hover:bg-[#EEF5F0] rounded cursor-pointer"
-                              >
-                                Duyệt bằng TK khác
-                              </button>
+        <div className={UI.tableWrap}>
+          <div className="overflow-x-auto">
+            <table className="w-full text-[13px] border-collapse">
+              <thead>
+                <tr className={UI.tableHeadRow}>
+                  <th className="py-2.5 px-3 whitespace-nowrap">Mã YC</th>
+                  <th className="py-2.5 px-3 whitespace-nowrap">Mã HS</th>
+                  <th className="py-2.5 px-3">Nội dung</th>
+                  <th className="py-2.5 px-3 whitespace-nowrap">Người đề xuất</th>
+                  <th className="py-2.5 px-3 whitespace-nowrap">Người duyệt</th>
+                  <th className="py-2.5 px-3 whitespace-nowrap">Trạng thái</th>
+                  <th className="py-2.5 px-3 text-right whitespace-nowrap">Thao tác</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredRequests.length === 0 ? (
+                  <EmptyTableRow colSpan={7} />
+                ) : (
+                  filteredRequests.map((yc) => {
+                    const isSelfProposal =
+                      (yc.NguoiGuiMaND && yc.NguoiGuiMaND === currentUser.MaND) ||
+                      yc.NguoiGui.trim().toLowerCase() === currentUser.HoTen.trim().toLowerCase();
+                    const st = STATUS_LABEL[yc.TrangThai] ?? {
+                      label: yc.TrangThai,
+                      cls: 'bg-[#F3F4F6] text-[#374151]',
+                    };
+                    return (
+                      <React.Fragment key={yc.MaYC}>
+                        <tr className={UI.tableRow}>
+                          <td className="py-2 px-3 font-mono font-medium text-[#1F3D2B] whitespace-nowrap">
+                            {yc.MaYC}
+                          </td>
+                          <td className="py-2 px-3 font-mono text-[#374151] whitespace-nowrap">
+                            {yc.MaHS}
+                          </td>
+                          <td className="py-2 px-3 text-[#1F2937] max-w-sm">
+                            <div className="truncate" title={yc.NoiDung}>
+                              {yc.NoiDung}
+                            </div>
+                            <div className="text-[11px] font-mono text-[#4B5563]">{yc.LoaiYeuCau}</div>
+                          </td>
+                          <td className="py-2 px-3 whitespace-nowrap">
+                            <div className="font-medium text-[#1F2937]">{yc.NguoiGui}</div>
+                            <div className="text-[11px] font-mono text-[#4B5563]">
+                              {formatDateVN(yc.NgayGui)}
+                            </div>
+                          </td>
+                          <td className="py-2 px-3 whitespace-nowrap">
+                            {yc.NguoiDuyet ? (
+                              <>
+                                <div className="font-medium text-[#1F2937]">{yc.NguoiDuyet}</div>
+                                <div className="text-[11px] font-mono text-[#4B5563]">
+                                  {formatDateVN(yc.NgayDuyet)}
+                                </div>
+                              </>
+                            ) : (
+                              <span className="text-[#6B7280]">—</span>
                             )}
-                          </div>
-                        ) : (
-                          <span className="text-[#64756B]">Đã hoàn tất</span>
-                        )}
-                      </td>
-                    </tr>
-                    {altTargetMaYC === yc.MaYC && yc.TrangThai === 'CHO_DUYET' && (
-                      <tr className="bg-[#F4F8F5]">
-                        <td colSpan={6} className="px-4 py-3">
-                          <form
-                            onSubmit={async (e) => {
-                              e.preventDefault();
-                              const res = await onResolveYeuCau(yc.MaYC, 'DA_DUYET', {
-                                username: altUsername,
-                                password: altPassword,
-                              });
-                              if (!res.ok) {
-                                setSodFeedback({ type: 'error', text: res.error });
-                              } else {
-                                setSodFeedback({
-                                  type: 'success',
-                                  text: `Đã phê duyệt ${yc.MaYC} bằng tài khoản độc lập ${altUsername} (xác thực PBKDF2).`,
-                                });
-                                setAltTargetMaYC(null);
-                                setAltPassword('');
-                              }
-                            }}
-                            className="flex flex-wrap items-center gap-2 text-xs"
-                          >
-                            <span className="font-semibold text-[#1B3B2B]">
-                              Xác nhận phê duyệt độc lập cho {yc.MaYC}:
+                          </td>
+                          <td className="py-2 px-3 whitespace-nowrap">
+                            <span
+                              className={`inline-flex px-2 py-0.5 rounded-[4px] text-[12px] font-semibold ${st.cls}`}
+                            >
+                              {st.label}
                             </span>
-                            <select
-                              aria-label="Chọn cán bộ phê duyệt độc lập"
-                              value={altUsername}
-                              onChange={(e) => setAltUsername(e.target.value)}
-                              className="h-8 px-2 bg-white border border-[#C6D1CA] rounded text-xs"
-                            >
-                              {db.NGUOIDUNG.filter((u) => u.MaND !== currentUser.MaND).map((u) => (
-                                <option key={u.MaND} value={u.TenDangNhap}>
-                                  {u.TenDangNhap} — {u.HoTen}
-                                </option>
-                              ))}
-                            </select>
-                            <input
-                              type="password"
-                              required
-                              value={altPassword}
-                              onChange={(e) => setAltPassword(e.target.value)}
-                              placeholder="Mật khẩu PBKDF2 (Mta@2026)"
-                              className="h-8 px-2.5 bg-white border border-[#C6D1CA] rounded text-xs w-48"
-                            />
-                            <button
-                              type="submit"
-                              className="h-8 px-3 bg-[#15803D] text-white font-semibold rounded cursor-pointer"
-                            >
-                              Xác nhận duyệt độc lập
-                            </button>
-                          </form>
-                        </td>
-                      </tr>
-                    )}
-                  </React.Fragment>
-                );
-              })}
-            </tbody>
-          </table>
+                          </td>
+                          <td className="py-2 px-3 text-right whitespace-nowrap">
+                            {yc.TrangThai === 'CHO_DUYET' ? (
+                              <div className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setPendingDecision({ maYC: yc.MaYC, decision: 'DA_DUYET' })
+                                  }
+                                  className="h-7 px-2.5 text-[12px] font-medium bg-[#1F3D2B] hover:bg-[#173021] text-white rounded-[4px] cursor-pointer"
+                                >
+                                  Duyệt
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setPendingDecision({ maYC: yc.MaYC, decision: 'TU_CHOI' })
+                                  }
+                                  className="h-7 px-2.5 text-[12px] font-medium bg-white text-[#B91C1C] border border-[#FCA5A5] hover:bg-[#FEF2F2] rounded-[4px] cursor-pointer"
+                                >
+                                  Từ chối
+                                </button>
+                                {isSelfProposal && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setAltTargetMaYC((cur) => (cur === yc.MaYC ? null : yc.MaYC))
+                                    }
+                                    className="h-7 px-2 text-[12px] font-medium text-[#1F3D2B] bg-white border border-[#D1D5DB] hover:bg-[#F9FAFB] rounded-[4px] cursor-pointer"
+                                  >
+                                    TK khác
+                                  </button>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="text-[12px] text-[#6B7280]">—</span>
+                            )}
+                          </td>
+                        </tr>
+                        {altTargetMaYC === yc.MaYC && yc.TrangThai === 'CHO_DUYET' && (
+                          <tr className="bg-[#F9FAFB] border-b border-[#E5E7EB]">
+                            <td colSpan={7} className="px-4 py-2.5">
+                              <form
+                                onSubmit={async (e) => {
+                                  e.preventDefault();
+                                  setErrorMsg(null);
+                                  const res = await onResolveYeuCau(yc.MaYC, 'DA_DUYET', {
+                                    username: altUsername,
+                                    password: altPassword,
+                                  });
+                                  if (!res.ok) {
+                                    setErrorMsg(res.error);
+                                  } else {
+                                    setInfoMsg(`Đã duyệt ${yc.MaYC} bằng tài khoản ${altUsername}.`);
+                                    setAltTargetMaYC(null);
+                                    setAltPassword('');
+                                  }
+                                }}
+                                className="flex flex-wrap items-center gap-2 text-[13px]"
+                              >
+                                <span className="font-medium text-[#1F3D2B]">
+                                  Duyệt độc lập ({yc.MaYC}):
+                                </span>
+                                <select
+                                  aria-label="Chọn cán bộ phê duyệt độc lập"
+                                  value={altUsername}
+                                  onChange={(e) => setAltUsername(e.target.value)}
+                                  className={UI.select}
+                                >
+                                  {db.NGUOIDUNG.filter((u) => u.MaND !== currentUser.MaND).map((u) => (
+                                    <option key={u.MaND} value={u.TenDangNhap}>
+                                      {u.TenDangNhap} — {u.HoTen}
+                                    </option>
+                                  ))}
+                                </select>
+                                <input
+                                  type="password"
+                                  required
+                                  value={altPassword}
+                                  onChange={(e) => setAltPassword(e.target.value)}
+                                  placeholder="Mật khẩu xác nhận"
+                                  className={`${UI.input} w-44`}
+                                />
+                                <button type="submit" className={UI.btnPrimary}>
+                                  Xác nhận
+                                </button>
+                              </form>
+                            </td>
+                          </tr>
+                        )}
+                      </React.Fragment>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
         </div>
       </section>
 
       {/* ==================================================================== */}
       {/* 2. KHÓA DỮ LIỆU THEO MỐC (KEHOACH_MOC)                               */}
       {/* ==================================================================== */}
-      <section className="bg-white border border-[#D4DCD7] rounded-md overflow-hidden">
-        <div className="px-5 py-4 border-b border-[#E5EAE7] flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h3 className="text-sm font-bold text-[#111C17] flex items-center gap-2">
-              <Lock className="w-4 h-4 text-[#1B3B2B]" />
-              <span>2. Khóa Dữ liệu theo Mốc Kế hoạch (KEHOACH_MOC)</span>
-            </h3>
-            <p className="text-xs text-[#55665C] mt-0.5">
-              Khi mốc đã khóa, mọi hành vi chỉnh sửa hồ sơ trong giai đoạn tương ứng đều bị chặn và
-              phát cảnh báo <span className="font-mono font-semibold text-[#991B1B]">SUA_SAU_KHOA</span>.
-              Mở khóa bắt buộc xác nhận lần hai (OTP + Sinh trắc mô phỏng).
-            </p>
-          </div>
+      <section className={UI.tableWrap}>
+        <div className="px-4 py-3 border-b border-[#E5E7EB] flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-[14px] font-semibold text-[#1F2937] flex items-center gap-2">
+            <Lock className="w-4 h-4 text-[#1F3D2B]" />
+            <span>Khóa dữ liệu theo mốc (KEHOACH_MOC)</span>
+          </h2>
           <button
             type="button"
             onClick={() => void onSimulateEditAfterLock()}
-            className="h-8 px-3 text-xs font-semibold text-[#991B1B] bg-[#FEF2F2] hover:bg-[#FEE2E2] border border-[#FECACA] rounded flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            className={UI.btnDanger}
           >
             <AlertTriangle className="w-3.5 h-3.5" />
-            <span>Thử sửa hồ sơ sau khóa (kích hoạt SUA_SAU_KHOA)</span>
+            <span>Thử sửa sau khóa</span>
           </button>
         </div>
 
         <div className="overflow-x-auto">
-          <table className="w-full text-xs border-collapse">
+          <table className="w-full text-[13px] border-collapse">
             <thead>
-              <tr className="bg-[#F4F7F5] border-b border-[#DCE3DF] text-left font-semibold text-[#3C4D43]">
-                <th className="py-2.5 px-4 whitespace-nowrap">Mã mốc</th>
-                <th className="py-2.5 px-3">Tên mốc giai đoạn</th>
-                <th className="py-2.5 px-3 whitespace-nowrap">Thời hạn kế hoạch</th>
-                <th className="py-2.5 px-3 whitespace-nowrap">Trạng thái khóa</th>
-                <th className="py-2.5 px-3 whitespace-nowrap">Người khóa · Thời điểm</th>
-                <th className="py-2.5 px-4 text-right whitespace-nowrap">Thao tác</th>
+              <tr className={UI.tableHeadRow}>
+                <th className="py-2.5 px-3 whitespace-nowrap">Mã mốc</th>
+                <th className="py-2.5 px-3">Tên mốc</th>
+                <th className="py-2.5 px-3 text-right whitespace-nowrap">Từ ngày</th>
+                <th className="py-2.5 px-3 text-right whitespace-nowrap">Đến ngày</th>
+                <th className="py-2.5 px-3 whitespace-nowrap">Trạng thái</th>
+                <th className="py-2.5 px-3 text-right whitespace-nowrap">Thao tác</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#EAEFEA]">
+            <tbody>
               {db.KEHOACH_MOC.map((moc) => {
                 const locked = Boolean(moc.DaKhoa);
                 return (
-                  <tr key={moc.MaMoc} className={locked ? 'bg-[#FEF2F2]/40' : 'hover:bg-[#F9FBFA]'}>
-                    <td className="py-2.5 px-4 font-mono font-bold text-[#1B3B2B] whitespace-nowrap">
+                  <tr key={moc.MaMoc} className={UI.tableRow}>
+                    <td className="py-2 px-3 font-mono font-medium text-[#1F3D2B] whitespace-nowrap">
                       {moc.MaMoc}
                     </td>
-                    <td className="py-2.5 px-3 font-medium text-[#111C17]">{moc.TenMoc}</td>
-                    <td className="py-2.5 px-3 font-mono tabular-nums text-[#4F5F56] whitespace-nowrap">
-                      {moc.TuNgay} → {moc.DenNgay}
+                    <td className="py-2 px-3 font-medium text-[#1F2937]">{moc.TenMoc}</td>
+                    <td className={`py-2 px-3 text-[#4B5563] whitespace-nowrap ${UI.numCell}`}>
+                      {formatDateVN(moc.TuNgay)}
                     </td>
-                    <td className="py-2.5 px-3 font-mono font-bold whitespace-nowrap">
-                      {locked ? (
-                        <span className="text-[#B91C1C]">ĐÃ KHÓA DỮ LIỆU</span>
-                      ) : (
-                        <span className="text-[#15803D]">ĐANG MỞ</span>
-                      )}
+                    <td className={`py-2 px-3 text-[#4B5563] whitespace-nowrap ${UI.numCell}`}>
+                      {formatDateVN(moc.DenNgay)}
                     </td>
-                    <td className="py-2.5 px-3 text-[#4F5F56] whitespace-nowrap">
-                      {locked ? `${moc.NguoiKhoa ?? 'Hệ thống'} · ${moc.KhoaLuc ?? ''}` : '—'}
+                    <td className="py-2 px-3 whitespace-nowrap">
+                      <span
+                        className={`inline-flex px-2 py-0.5 rounded-[4px] text-[12px] font-semibold ${
+                          locked ? 'bg-[#FEE2E2] text-[#B91C1C]' : 'bg-[#DCFCE7] text-[#166534]'
+                        }`}
+                      >
+                        {locked ? 'Đã khóa' : 'Đang mở'}
+                      </span>
                     </td>
-                    <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                    <td className="py-2 px-3 text-right whitespace-nowrap">
                       {locked ? (
                         <button
                           type="button"
                           onClick={() =>
                             setStepUpRequest({
                               actionType: 'MO_KHOA_HO_SO',
-                              summary: `Mở khóa mốc dữ liệu ${moc.MaMoc} (${moc.TenMoc}) cho phép hiệu chỉnh có kiểm soát`,
+                              summary: `Mở khóa mốc dữ liệu ${moc.MaMoc} (${moc.TenMoc})`,
                               onDone: async (verification) => {
                                 await onToggleMilestoneLock(moc.MaMoc, false, verification);
                               },
                             })
                           }
-                          className="px-2.5 py-1 text-xs font-semibold text-[#9A3412] bg-[#FFF7ED] hover:bg-[#FFEDD5] border border-[#FED7AA] rounded inline-flex items-center gap-1 cursor-pointer"
+                          className={UI.btnSecondary}
                         >
                           <Unlock className="w-3.5 h-3.5" />
-                          <span>Mở khóa (2FA + Sinh trắc)</span>
+                          <span>Mở khóa</span>
                         </button>
                       ) : (
                         <button
                           type="button"
-                          onClick={() => void onToggleMilestoneLock(moc.MaMoc, true)}
-                          className="px-2.5 py-1 text-xs font-semibold text-white bg-[#1B3B2B] hover:bg-[#142D20] rounded inline-flex items-center gap-1 cursor-pointer"
+                          onClick={() =>
+                            setPendingLockMoc({ maMoc: moc.MaMoc, tenMoc: moc.TenMoc })
+                          }
+                          className={UI.btnPrimary}
                         >
                           <Lock className="w-3.5 h-3.5" />
-                          <span>Khóa mốc</span>
+                          <span>Khóa</span>
                         </button>
                       )}
                     </td>
@@ -505,29 +476,21 @@ export function YeuCauVaKhoaMocPanel({
       </section>
 
       {/* ==================================================================== */}
-      {/* 3. THỜI HẠN LƯU TRỮ, PHIÊN 15 PHÚT & XUẤT HÀNG LOẠT                  */}
+      {/* 3. CHÍNH SÁCH LƯU TRỮ · PHIÊN 15 PHÚT · XUẤT HÀNG LOẠT               */}
       {/* ==================================================================== */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        {/* Data Retention Policy */}
-        <section className="bg-white border border-[#D4DCD7] rounded-md p-4 flex flex-col justify-between space-y-3">
-          <div className="space-y-1.5">
-            <h4 className="text-xs font-bold text-[#111C17] flex items-center gap-1.5">
-              <Archive className="w-4 h-4 text-[#1B3B2B]" />
-              <span>Chính sách Thời hạn Lưu trữ</span>
-            </h4>
-            <p className="text-xs text-[#4F5F56] leading-relaxed">
-              Ẩn danh toàn bộ thông tin định danh (<span className="font-mono">THISINH_CB</span> &amp;{' '}
-              <span className="font-mono">THISINH_BM</span>) của hồ sơ{' '}
-              <span className="font-mono font-semibold">KHONG_TRUNG_TUYEN</span>, giữ nguyên trường
-              thống kê cho báo cáo DSS.
-            </p>
-            <div className="text-xs font-mono text-[#36473E] bg-[#F6F8F7] border border-[#DFE6E2] rounded px-2.5 py-1.5">
-              KHONG_TRUNG_TUYEN: <strong>{failedAppsStats.total}</strong> · Đã ẩn danh:{' '}
-              <strong className="text-[#15803D]">{failedAppsStats.anonymized}</strong> · Chưa ẩn
-              danh: <strong className="text-[#B45309]">{failedAppsStats.pending}</strong>
+        <section className={`${UI.card} p-4 flex flex-col justify-between space-y-3`}>
+          <div className="space-y-2">
+            <h3 className="text-[14px] font-semibold text-[#1F2937] flex items-center gap-1.5">
+              <Archive className="w-4 h-4 text-[#1F3D2B]" />
+              <span>Thời hạn lưu trữ</span>
+            </h3>
+            <div className="text-[13px] font-mono text-[#374151] tabular-nums">
+              Không trúng tuyển: <strong>{failedAppsStats.total}</strong> · Đã ẩn danh:{' '}
+              <strong className="text-[#166534]">{failedAppsStats.anonymized}</strong>
             </div>
             {retentionResult && (
-              <div className="text-[11px] font-semibold text-[#15803D]">{retentionResult}</div>
+              <div className="text-[12px] text-[#166534] font-medium">{retentionResult}</div>
             )}
           </div>
           <button
@@ -536,59 +499,47 @@ export function YeuCauVaKhoaMocPanel({
               const res = await onApplyRetentionPolicy();
               setRetentionResult(
                 res.anonymizedCount > 0
-                  ? `Đã ẩn danh thành công ${res.anonymizedCount} thí sinh không trúng tuyển (ngày ${systemDate}).`
-                  : 'Tất cả hồ sơ không trúng tuyển đã được ẩn danh trước đó.'
+                  ? `Đã ẩn danh ${res.anonymizedCount} hồ sơ không trúng tuyển.`
+                  : 'Tất cả hồ sơ không trúng tuyển đã được ẩn danh.'
               );
             }}
-            className="h-9 px-3 bg-[#1B3B2B] hover:bg-[#142D20] text-white text-xs font-semibold rounded cursor-pointer"
+            className={UI.btnPrimary}
           >
             Áp dụng thời hạn lưu trữ
           </button>
         </section>
 
-        {/* 15-Minute Session Timeout & HieuLucDen */}
-        <section className="bg-white border border-[#D4DCD7] rounded-md p-4 flex flex-col justify-between space-y-3">
-          <div className="space-y-1.5">
-            <h4 className="text-xs font-bold text-[#111C17] flex items-center gap-1.5">
-              <Clock className="w-4 h-4 text-[#1B3B2B]" />
-              <span>Kiểm soát Phiên 15 phút &amp; HieuLucDen</span>
-            </h4>
-            <p className="text-xs text-[#4F5F56] leading-relaxed">
-              Phiên tự động đăng xuất sau 15 phút không thao tác. Quyền bị khóa tự động khi{' '}
-              <span className="font-mono">Ngày hệ thống ({systemDate}) &gt; HieuLucDen</span> (
-              <span className="font-mono">{currentUser.HieuLucDen}</span>).
-            </p>
-            <div className="text-xs font-mono text-[#36473E] bg-[#F6F8F7] border border-[#DFE6E2] rounded px-2.5 py-1.5">
-              Còn lại: <strong>{String(mins).padStart(2, '0')}:{String(secs).padStart(2, '0')}</strong> ·
-              Hiệu lực TK:{' '}
-              <strong className={accountExpiry.expired ? 'text-[#B91C1C]' : 'text-[#15803D]'}>
-                {accountExpiry.expired ? 'HẾT HẠN' : 'CÒN HẠN'}
-              </strong>
+        <section className={`${UI.card} p-4 flex flex-col justify-between space-y-3`}>
+          <div className="space-y-2">
+            <h3 className="text-[14px] font-semibold text-[#1F2937] flex items-center gap-1.5">
+              <Clock className="w-4 h-4 text-[#1F3D2B]" />
+              <span>Phiên làm việc (15 phút)</span>
+            </h3>
+            <div className="text-[13px] font-mono text-[#374151] tabular-nums">
+              Còn lại:{' '}
+              <strong>
+                {String(mins).padStart(2, '0')}:{String(secs).padStart(2, '0')}
+              </strong>{' '}
+              · Hạn TK: <strong>{formatDateVN(currentUser.HieuLucDen)}</strong>
             </div>
           </div>
           <button
             type="button"
             onClick={() => void onSimulateSessionExpire()}
-            className="h-9 px-3 bg-[#FEF2F2] hover:bg-[#FEE2E2] text-[#991B1B] border border-[#FECACA] text-xs font-semibold rounded cursor-pointer"
+            className={UI.btnDanger}
           >
-            Giả lập hết hạn phiên 15 phút (Đăng xuất ngay)
+            Giả lập hết hạn phiên
           </button>
         </section>
 
-        {/* Bulk Export > 500 records with 2FA + Biometric */}
-        <section className="bg-white border border-[#D4DCD7] rounded-md p-4 flex flex-col justify-between space-y-3">
-          <div className="space-y-1.5">
-            <h4 className="text-xs font-bold text-[#111C17] flex items-center gap-1.5">
-              <Download className="w-4 h-4 text-[#1B3B2B]" />
-              <span>Xuất Hàng loạt &amp; Cảnh báo &gt; 500 bản ghi</span>
-            </h4>
-            <p className="text-xs text-[#4F5F56] leading-relaxed">
-              Xuất toàn bộ dữ liệu yêu cầu xác nhận lần hai (OTP + sinh trắc). Khi tổng số bản ghi
-              vượt 500, hệ thống kích hoạt cảnh báo{' '}
-              <span className="font-mono font-semibold text-[#9A3412]">XUAT_TREN_500</span>.
-            </p>
-            <div className="text-xs font-mono text-[#36473E] bg-[#F6F8F7] border border-[#DFE6E2] rounded px-2.5 py-1.5">
-              Tổng bản ghi hiện tại: <strong>{totalExportCount}</strong> bản ghi (ngưỡng: 500)
+        <section className={`${UI.card} p-4 flex flex-col justify-between space-y-3`}>
+          <div className="space-y-2">
+            <h3 className="text-[14px] font-semibold text-[#1F2937] flex items-center gap-1.5">
+              <Download className="w-4 h-4 text-[#1F3D2B]" />
+              <span>Xuất dữ liệu hàng loạt</span>
+            </h3>
+            <div className="text-[13px] font-mono text-[#374151] tabular-nums">
+              Tổng bản ghi: <strong>{totalExportCount}</strong> (ngưỡng cảnh báo: 500)
             </div>
           </div>
           <button
@@ -596,18 +547,164 @@ export function YeuCauVaKhoaMocPanel({
             onClick={() =>
               setStepUpRequest({
                 actionType: 'XUAT_HANG_LOAT',
-                summary: `Xuất hàng loạt ${totalExportCount} bản ghi toàn CSDL 32 bảng (vượt ngưỡng 500 bản ghi -> ghi cảnh báo XUAT_TREN_500)`,
+                summary: `Xuất hàng loạt ${totalExportCount} bản ghi toàn CSDL`,
                 onDone: async (verification) => {
                   await onExportBackup(verification);
                 },
               })
             }
-            className="h-9 px-3 bg-[#1B3B2B] hover:bg-[#142D20] text-white text-xs font-semibold rounded cursor-pointer"
+            className={UI.btnPrimary}
           >
-            Xuất hàng loạt ({totalExportCount} bản ghi · 2FA)
+            Xuất hàng loạt ({totalExportCount})
           </button>
         </section>
       </div>
+
+      {/* RightDrawer: Tạo yêu cầu thay đổi */}
+      <RightDrawer
+        open={drawerOpen}
+        title="Tạo yêu cầu thay đổi"
+        onClose={() => setDrawerOpen(false)}
+        footer={
+          <div className="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setDrawerOpen(false)}
+              className={UI.btnSecondary}
+            >
+              Hủy
+            </button>
+            <button
+              type="button"
+              disabled={!isFormValid || accountExpiry.expired}
+              onClick={async () => {
+                setTouched({ maHS: true, noiDung: true });
+                if (!isFormValid) return;
+                setErrorMsg(null);
+                const res = await onCreateYeuCau({
+                  MaHS: maHSInput.trim(),
+                  LoaiYeuCau: loaiYeuCau,
+                  NoiDung: noiDung.trim(),
+                });
+                if (res.ok) {
+                  setNoiDung('');
+                  setTouched({});
+                  setDrawerOpen(false);
+                  setInfoMsg(`Đã tạo yêu cầu ${res.maYC}.`);
+                } else {
+                  setErrorMsg(res.error);
+                }
+              }}
+              className={UI.btnPrimary}
+            >
+              Lưu
+            </button>
+          </div>
+        }
+      >
+        <div className="space-y-4">
+          <div>
+            <label htmlFor="yc-mahs" className="block text-[13px] font-medium text-[#374151] mb-1">
+              Mã hồ sơ *
+            </label>
+            <input
+              id="yc-mahs"
+              type="text"
+              value={maHSInput}
+              onChange={(e) => setMaHSInput(e.target.value)}
+              onBlur={() => setTouched((p) => ({ ...p, maHS: true }))}
+              placeholder="HS26-0001"
+              className={`${touched.maHS && formErrors.maHS ? UI.inputError : UI.input} w-full font-mono`}
+            />
+            <FieldError message={touched.maHS ? formErrors.maHS : null} />
+          </div>
+
+          <div>
+            <label htmlFor="yc-loai" className="block text-[13px] font-medium text-[#374151] mb-1">
+              Loại yêu cầu *
+            </label>
+            <select
+              id="yc-loai"
+              value={loaiYeuCau}
+              onChange={(e) => setLoaiYeuCau(e.target.value as LoaiYeuCauThayDoi)}
+              className={`${UI.select} w-full`}
+            >
+              {LOAI_YEU_CAU_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label htmlFor="yc-noidung" className="block text-[13px] font-medium text-[#374151] mb-1">
+              Nội dung đề xuất *
+            </label>
+            <textarea
+              id="yc-noidung"
+              rows={4}
+              value={noiDung}
+              onChange={(e) => setNoiDung(e.target.value)}
+              onBlur={() => setTouched((p) => ({ ...p, noiDung: true }))}
+              placeholder="Nhập lý do và nội dung cần điều chỉnh..."
+              className={`w-full px-3 py-2 text-[14px] bg-white rounded-[6px] border text-[#1F2937] focus:outline-none ${
+                touched.noiDung && formErrors.noiDung
+                  ? 'border-[#DC2626] focus:border-[#DC2626]'
+                  : 'border-[#D1D5DB] focus:border-[#1F3D2B]'
+              }`}
+            />
+            <FieldError message={touched.noiDung ? formErrors.noiDung : null} />
+          </div>
+        </div>
+      </RightDrawer>
+
+      {/* Confirm Duyệt / Từ chối */}
+      <ConfirmDialog
+        open={Boolean(pendingDecision)}
+        title={
+          pendingDecision?.decision === 'DA_DUYET'
+            ? `Phê duyệt yêu cầu ${pendingDecision?.maYC}?`
+            : `Từ chối yêu cầu ${pendingDecision?.maYC}?`
+        }
+        message="Hệ thống sẽ kiểm tra nguyên tắc phân tách nhiệm vụ (Người đề xuất ≠ Người duyệt) và ghi nhật ký."
+        confirmLabel={pendingDecision?.decision === 'DA_DUYET' ? 'Duyệt' : 'Từ chối'}
+        danger={pendingDecision?.decision === 'TU_CHOI'}
+        onCancel={() => setPendingDecision(null)}
+        onConfirm={async () => {
+          if (!pendingDecision) return;
+          const target = pendingDecision;
+          setPendingDecision(null);
+          setErrorMsg(null);
+          setInfoMsg(null);
+          const res = await onResolveYeuCau(target.maYC, target.decision);
+          if (!res.ok) {
+            setErrorMsg(res.error);
+          } else {
+            setInfoMsg(
+              target.decision === 'DA_DUYET'
+                ? `Đã phê duyệt ${target.maYC}.`
+                : `Đã từ chối ${target.maYC}.`
+            );
+          }
+        }}
+      />
+
+      {/* Confirm Khóa mốc */}
+      <ConfirmDialog
+        open={Boolean(pendingLockMoc)}
+        title={`Khóa mốc ${pendingLockMoc?.maMoc}?`}
+        message={`Sau khi khóa "${pendingLockMoc?.tenMoc}", mọi chỉnh sửa hồ sơ trong giai đoạn này sẽ bị chặn.`}
+        confirmLabel="Khóa mốc"
+        danger
+        onCancel={() => setPendingLockMoc(null)}
+        onConfirm={() => {
+          if (!pendingLockMoc) return;
+          const m = pendingLockMoc;
+          setPendingLockMoc(null);
+          void onToggleMilestoneLock(m.maMoc, true);
+        }}
+      />
 
       {/* Step-Up Auth Modal */}
       {stepUpRequest && (
@@ -616,7 +713,7 @@ export function YeuCauVaKhoaMocPanel({
           actionType={stepUpRequest.actionType}
           actionTitle={
             stepUpRequest.actionType === 'MO_KHOA_HO_SO'
-              ? 'Xác thực 2 lớp mở khóa mốc dữ liệu'
+              ? 'Xác thực 2 lớp mở khóa mốc'
               : 'Xác thực 2 lớp xuất dữ liệu hàng loạt'
           }
           actionDescription={stepUpRequest.summary}

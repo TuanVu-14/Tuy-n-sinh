@@ -23,11 +23,16 @@ import { ALL_ROLES, type RolePermissions } from '../../utils/rbac';
 import { evaluateSecurityAlerts } from '../../utils/securityMonitor';
 import {
   AlertDot,
+  ConfirmDialog,
   EmptyTableRow,
+  FieldError,
   PageHeader,
   PaginationBar,
+  RightDrawer,
   TabBar,
   UI,
+  formatDateVN,
+  formatTimestampVN,
 } from '../ui/AdminUi';
 import { KiemThuPanel } from './quantri/KiemThuPanel';
 import { MinhChungPanel } from './quantri/MinhChungPanel';
@@ -43,6 +48,8 @@ interface QuanTriModuleProps {
   runtimeAlerts: SecurityAlertItem[];
   isAuditTamperedDemo: boolean;
   permissions: RolePermissions;
+  requestedSubTab?: string | null;
+  onSubTabChange?: (sub: string) => void;
   onAddUser: (input: {
     TenDangNhap: string;
     HoTen: string;
@@ -91,8 +98,35 @@ interface QuanTriModuleProps {
   onNavigateMenu: (menu: MenuKey) => void;
 }
 
-type AdminTab = 'NGUOIDUNG' | 'PHANQUYEN' | 'NHATKY' | 'BAOMAT' | 'KIEMTHU';
-type SecuritySubTab = 'MA_HOA' | 'YEUCAU_KHOA' | 'BAT_THUONG' | 'MINH_CHUNG';
+type AdminTab =
+  | 'NGUOIDUNG'
+  | 'PHANQUYEN'
+  | 'YEUCAU'
+  | 'NHATKY'
+  | 'BAOMAT'
+  | 'KIEMTHU'
+  | 'MINHCHUNG';
+type SecuritySubTab = 'MA_HOA' | 'BAT_THUONG';
+
+const SUB_TO_TAB: Record<string, AdminTab> = {
+  nguoi_dung: 'NGUOIDUNG',
+  phan_quyen: 'PHANQUYEN',
+  yeu_cau: 'YEUCAU',
+  nhat_ky: 'NHATKY',
+  bao_mat: 'BAOMAT',
+  kiem_thu: 'KIEMTHU',
+  minh_chung: 'MINHCHUNG',
+};
+
+const TAB_TO_SUB: Record<AdminTab, string> = {
+  NGUOIDUNG: 'nguoi_dung',
+  PHANQUYEN: 'phan_quyen',
+  YEUCAU: 'yeu_cau',
+  NHATKY: 'nhat_ky',
+  BAOMAT: 'bao_mat',
+  KIEMTHU: 'kiem_thu',
+  MINHCHUNG: 'minh_chung',
+};
 
 const PAGE_SIZE = 50;
 
@@ -105,9 +139,10 @@ export function QuanTriModule({
   runtimeAlerts,
   isAuditTamperedDemo,
   permissions,
+  requestedSubTab,
+  onSubTabChange,
   onAddUser,
   onUpdateUser,
-  onUpdateThamSo,
   onCreateYeuCau,
   onResolveYeuCau,
   onToggleMilestoneLock,
@@ -121,10 +156,23 @@ export function QuanTriModule({
   onCancelApplication,
   onNavigateMenu,
 }: QuanTriModuleProps) {
-  const [activeTab, setActiveTab] = useState<AdminTab>('NGUOIDUNG');
+  const [activeTab, setActiveTab] = useState<AdminTab>(() =>
+    requestedSubTab && SUB_TO_TAB[requestedSubTab] ? SUB_TO_TAB[requestedSubTab] : 'NGUOIDUNG'
+  );
   const [securitySubTab, setSecuritySubTab] = useState<SecuritySubTab>('MA_HOA');
 
-  // Users filter & add form
+  useEffect(() => {
+    if (requestedSubTab && SUB_TO_TAB[requestedSubTab]) {
+      setActiveTab(SUB_TO_TAB[requestedSubTab]);
+    }
+  }, [requestedSubTab]);
+
+  const handleSelectTab = (tab: AdminTab) => {
+    setActiveTab(tab);
+    onSubTabChange?.(TAB_TO_SUB[tab]);
+  };
+
+  // Users filter & drawer form
   const [userSearch, setUserSearch] = useState('');
   const [showAddUser, setShowAddUser] = useState(false);
   const [tenDangNhap, setTenDangNhap] = useState('');
@@ -133,6 +181,25 @@ export function QuanTriModule({
   const [maChungThu, setMaChungThu] = useState('');
   const [hieuLucTu, setHieuLucTu] = useState('2026-01-01');
   const [hieuLucDen, setHieuLucDen] = useState('2026-12-31');
+  const [userTouched, setUserTouched] = useState<Record<string, boolean>>({});
+  const [confirmToggleUser, setConfirmToggleUser] = useState<NGUOIDUNG | null>(null);
+  const [confirmExportOpen, setConfirmExportOpen] = useState(false);
+
+  const userErrors = useMemo(() => {
+    const errs: Record<string, string> = {};
+    const u = tenDangNhap.trim();
+    if (!u) errs.tenDangNhap = 'Vui lòng nhập tên đăng nhập.';
+    else if (!/^[a-z0-9_.-]{3,32}$/i.test(u))
+      errs.tenDangNhap = 'Tên đăng nhập 3–32 ký tự chữ/số/gạch dưới.';
+    else if (db.NGUOIDUNG.some((x) => x.TenDangNhap.toLowerCase() === u.toLowerCase()))
+      errs.tenDangNhap = 'Tên đăng nhập đã tồn tại.';
+    if (!hoTen.trim()) errs.hoTen = 'Vui lòng nhập họ tên.';
+    if (hieuLucTu && hieuLucDen && hieuLucDen < hieuLucTu)
+      errs.hieuLucDen = 'Ngày kết thúc phải sau ngày bắt đầu.';
+    return errs;
+  }, [db.NGUOIDUNG, hieuLucDen, hieuLucTu, hoTen, tenDangNhap]);
+
+  const isUserFormValid = Object.keys(userErrors).length === 0;
 
   // Audit filter, pagination & SHA-256 chain check
   const [actionFilter, setActionFilter] = useState('ALL');
@@ -145,7 +212,7 @@ export function QuanTriModule({
     brokenAtMaNK: string | null;
   }>({ checked: false, checking: false, valid: true, brokenAtMaNK: null });
 
-  // Screen 9: Bảo mật 2-mode toggle (Bản mã / Giải mã)
+  // Bảo mật 2-mode toggle (Bản mã / Giải mã)
   const [secMode, setSecMode] = useState<'CIPHER' | 'DECRYPT'>('CIPHER');
   const [decryptedMap, setDecryptedMap] = useState<
     Record<string, { diaChi: string; sucKhoe: string; lyLich: string }>
@@ -172,7 +239,6 @@ export function QuanTriModule({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [db.NHATKY]);
 
-  // Decrypt top 15 THISINH_BM records on demand when permitted user switches to DECRYPT mode
   useEffect(() => {
     if (
       secMode !== 'DECRYPT' ||
@@ -286,9 +352,10 @@ export function QuanTriModule({
     URL.revokeObjectURL(url);
   };
 
-  // Sample rows for Screen 9 side-by-side THISINH_CB & THISINH_BM
   const securitySampleCb = db.THISINH_CB.slice(0, 15);
   const securitySampleBm = db.THISINH_BM.slice(0, 15);
+
+  const pendingReqCount = db.YEUCAU_THAYDOI.filter((y) => y.TrangThai === 'CHO_DUYET').length;
 
   return (
     <div>
@@ -296,27 +363,48 @@ export function QuanTriModule({
         title="Quản trị"
         cnCode="CN6.1–6.5"
         actions={
-          <button type="button" onClick={exportCsv} className={UI.btnSecondary}>
-            <Download className="w-3.5 h-3.5" />
-            <span>Xuất</span>
-          </button>
+          <div className="flex items-center gap-2">
+            {activeTab === 'NGUOIDUNG' && permissions.canManageUsers && (
+              <button
+                type="button"
+                onClick={() => {
+                  setUserTouched({});
+                  setShowAddUser(true);
+                }}
+                className={UI.btnPrimary}
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Thêm người dùng</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setConfirmExportOpen(true)}
+              className={UI.btnSecondary}
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Xuất CSV</span>
+            </button>
+          </div>
         }
       />
 
       <TabBar<AdminTab>
         activeKey={activeTab}
-        onChange={setActiveTab}
+        onChange={handleSelectTab}
         tabs={[
           { key: 'NGUOIDUNG', label: 'Người dùng', count: db.NGUOIDUNG.length },
           { key: 'PHANQUYEN', label: 'Phân quyền' },
+          { key: 'YEUCAU', label: 'Yêu cầu thay đổi', count: pendingReqCount || undefined },
           { key: 'NHATKY', label: 'Nhật ký', count: db.NHATKY.length },
           { key: 'BAOMAT', label: 'Bảo mật' },
           { key: 'KIEMTHU', label: 'Kiểm thử' },
+          { key: 'MINHCHUNG', label: 'Minh chứng' },
         ]}
       />
 
       {/* ================================================================ */}
-      {/* TAB 1: NGƯỜI DÙNG (SCREEN 10)                                    */}
+      {/* TAB 1: NGƯỜI DÙNG                                                */}
       {/* ================================================================ */}
       {activeTab === 'NGUOIDUNG' && (
         <div className="space-y-4">
@@ -326,118 +414,12 @@ export function QuanTriModule({
               value={userSearch}
               onChange={(e) => setUserSearch(e.target.value)}
               placeholder="Tìm tài khoản, họ tên..."
-              className={`${UI.input} w-60`}
+              className={`${UI.input} w-64`}
             />
-            {permissions.canManageUsers && (
-              <button
-                type="button"
-                onClick={() => setShowAddUser((v) => !v)}
-                className={`${UI.btnPrimary} ml-auto`}
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Thêm</span>
-              </button>
-            )}
+            <span className="ml-auto text-[12px] font-mono text-[#4B5563] tabular-nums">
+              {filteredUsers.length} tài khoản
+            </span>
           </div>
-
-          {showAddUser && permissions.canManageUsers && (
-            <form
-              onSubmit={async (e) => {
-                e.preventDefault();
-                const ok = await onAddUser({
-                  TenDangNhap: tenDangNhap,
-                  HoTen: hoTen,
-                  MaNhom: maNhom,
-                  MaChungThu: maChungThu || `PKI-BQP-2026-${Date.now().toString().slice(-4)}`,
-                  HieuLucTu: hieuLucTu,
-                  HieuLucDen: hieuLucDen,
-                });
-                if (ok) {
-                  setTenDangNhap('');
-                  setHoTen('');
-                  setMaChungThu('');
-                  setShowAddUser(false);
-                }
-              }}
-              className={`${UI.card} p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end`}
-            >
-              <div>
-                <label className="block text-[12px] font-medium text-[#374151] mb-1">
-                  Tên đăng nhập *
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={tenDangNhap}
-                  onChange={(e) => setTenDangNhap(e.target.value)}
-                  className={`${UI.input} w-full font-mono`}
-                />
-              </div>
-              <div>
-                <label className="block text-[12px] font-medium text-[#374151] mb-1">
-                  Họ tên *
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={hoTen}
-                  onChange={(e) => setHoTen(e.target.value)}
-                  className={`${UI.input} w-full`}
-                />
-              </div>
-              <div>
-                <label className="block text-[12px] font-medium text-[#374151] mb-1">
-                  Nhóm quyền *
-                </label>
-                <select
-                  value={maNhom}
-                  onChange={(e) => setMaNhom(e.target.value as MaNhomQuyen)}
-                  className={`${UI.select} w-full`}
-                >
-                  {ALL_ROLES.map((r) => (
-                    <option key={r} value={r}>
-                      {LABELS_NHOM_QUYEN[r]}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-[12px] font-medium text-[#374151] mb-1">
-                  Chứng thư PKI
-                </label>
-                <input
-                  type="text"
-                  value={maChungThu}
-                  onChange={(e) => setMaChungThu(e.target.value)}
-                  placeholder="PKI-BQP-..."
-                  className={`${UI.input} w-full font-mono`}
-                />
-              </div>
-              <div>
-                <label className="block text-[12px] font-medium text-[#374151] mb-1">
-                  Hiệu lực đến
-                </label>
-                <input
-                  type="date"
-                  value={hieuLucDen}
-                  onChange={(e) => setHieuLucDen(e.target.value)}
-                  className={`${UI.input} w-full font-mono`}
-                />
-              </div>
-              <div className="flex gap-2">
-                <button type="submit" className={UI.btnPrimary}>
-                  Lưu
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowAddUser(false)}
-                  className={UI.btnSecondary}
-                >
-                  Hủy
-                </button>
-              </div>
-            </form>
-          )}
 
           <div className={UI.tableWrap}>
             <div className="overflow-x-auto">
@@ -448,22 +430,25 @@ export function QuanTriModule({
                     <th className="py-2.5 px-3">Tên đăng nhập</th>
                     <th className="py-2.5 px-3">Họ tên</th>
                     <th className="py-2.5 px-3">Nhóm quyền</th>
-                    <th className="py-2.5 px-3">Hiệu lực</th>
+                    <th className="py-2.5 px-3 text-right">Hiệu lực từ</th>
+                    <th className="py-2.5 px-3 text-right">Hiệu lực đến</th>
                     <th className="py-2.5 px-3">Trạng thái</th>
                     <th className="py-2.5 px-3 text-right">Thao tác</th>
                   </tr>
                 </thead>
                 <tbody>
                   {filteredUsers.length === 0 ? (
-                    <EmptyTableRow colSpan={7} />
+                    <EmptyTableRow colSpan={8} />
                   ) : (
                     filteredUsers.map((u) => (
                       <tr key={u.MaND} className={UI.tableRow}>
-                        <td className="py-2 px-3 font-mono text-[#1F3D2B] font-medium">
+                        <td className="py-2 px-3 font-mono text-[#1F3D2B] font-medium whitespace-nowrap">
                           {u.MaND}
                         </td>
-                        <td className="py-2 px-3 font-mono">{u.TenDangNhap}</td>
-                        <td className="py-2 px-3 font-medium text-[#1F2937]">{u.HoTen}</td>
+                        <td className="py-2 px-3 font-mono whitespace-nowrap">{u.TenDangNhap}</td>
+                        <td className="py-2 px-3 font-medium text-[#1F2937] whitespace-nowrap">
+                          {u.HoTen}
+                        </td>
                         <td className="py-2 px-3">
                           {permissions.canManageUsers ? (
                             <select
@@ -486,10 +471,13 @@ export function QuanTriModule({
                             <span>{LABELS_NHOM_QUYEN[u.MaNhom]}</span>
                           )}
                         </td>
-                        <td className="py-2 px-3 font-mono text-[12px] text-[#4B5563] whitespace-nowrap">
-                          {u.HieuLucTu} → {u.HieuLucDen}
+                        <td className={`py-2 px-3 text-[#4B5563] whitespace-nowrap ${UI.numCell}`}>
+                          {formatDateVN(u.HieuLucTu)}
                         </td>
-                        <td className="py-2 px-3">
+                        <td className={`py-2 px-3 text-[#4B5563] whitespace-nowrap ${UI.numCell}`}>
+                          {formatDateVN(u.HieuLucDen)}
+                        </td>
+                        <td className="py-2 px-3 whitespace-nowrap">
                           <span
                             className={`inline-flex px-2 py-0.5 rounded-[4px] text-[12px] font-semibold ${
                               u.TrangThai === 'HoatDong'
@@ -506,13 +494,7 @@ export function QuanTriModule({
                               type="button"
                               title={u.TrangThai === 'HoatDong' ? 'Tạm khóa' : 'Mở khóa'}
                               aria-label={u.TrangThai === 'HoatDong' ? 'Tạm khóa' : 'Mở khóa'}
-                              onClick={() =>
-                                void onUpdateUser(u.MaND, {
-                                  TrangThai:
-                                    u.TrangThai === 'HoatDong' ? 'TamKhoa' : 'HoatDong',
-                                  resetLock: u.TrangThai !== 'HoatDong',
-                                })
-                              }
+                              onClick={() => setConfirmToggleUser(u)}
                               className={UI.btnIcon}
                             >
                               {u.TrangThai === 'HoatDong' ? (
@@ -534,7 +516,7 @@ export function QuanTriModule({
       )}
 
       {/* ================================================================ */}
-      {/* TAB 2: PHÂN QUYỀN CERD (SCREEN 10)                               */}
+      {/* TAB 2: PHÂN QUYỀN CERD                                           */}
       {/* ================================================================ */}
       {activeTab === 'PHANQUYEN' && (
         <div className={UI.tableWrap}>
@@ -578,7 +560,7 @@ export function QuanTriModule({
                               {letters}
                             </span>
                           ) : (
-                            <span className="text-[#9CA3AF]">—</span>
+                            <span className="text-[#6B7280]">—</span>
                           )}
                         </td>
                       );
@@ -592,7 +574,27 @@ export function QuanTriModule({
       )}
 
       {/* ================================================================ */}
-      {/* TAB 3: NHẬT KÝ & CHUỖI BĂM (SCREEN 10)                           */}
+      {/* TAB 3: YÊU CẦU THAY ĐỔI & KHÓA MỐC                               */}
+      {/* ================================================================ */}
+      {activeTab === 'YEUCAU' && (
+        <YeuCauVaKhoaMocPanel
+          db={db}
+          currentUser={currentUser}
+          systemDate={systemDate}
+          sessionRemainingSeconds={sessionRemainingSeconds}
+          accountExpiry={accountExpiry}
+          onCreateYeuCau={onCreateYeuCau}
+          onResolveYeuCau={onResolveYeuCau}
+          onToggleMilestoneLock={onToggleMilestoneLock}
+          onSimulateEditAfterLock={onSimulateEditAfterLock}
+          onApplyRetentionPolicy={onApplyRetentionPolicy}
+          onSimulateSessionExpire={onSimulateSessionExpire}
+          onExportBackup={onExportBackup}
+        />
+      )}
+
+      {/* ================================================================ */}
+      {/* TAB 4: NHẬT KÝ & CHUỖI BĂM                                       */}
       {/* ================================================================ */}
       {activeTab === 'NHATKY' && (
         <div className="space-y-4">
@@ -682,11 +684,11 @@ export function QuanTriModule({
                 <thead>
                   <tr className={UI.tableHeadRow}>
                     <th className="py-2.5 px-3">Mã NK</th>
-                    <th className="py-2.5 px-3">Thời gian</th>
+                    <th className="py-2.5 px-3 text-right">Thời gian</th>
                     <th className="py-2.5 px-3">Người dùng</th>
                     <th className="py-2.5 px-3">Hành động</th>
                     <th className="py-2.5 px-3">Bảng / Bản ghi</th>
-                    <th className="py-2.5 px-3">IP</th>
+                    <th className="py-2.5 px-3 text-right">IP</th>
                     <th className="py-2.5 px-3">Mã băm SHA-256</th>
                   </tr>
                 </thead>
@@ -701,8 +703,8 @@ export function QuanTriModule({
                           <td className="py-2 px-3 font-mono font-medium text-[#1F3D2B] whitespace-nowrap">
                             {log.MaNK}
                           </td>
-                          <td className="py-2 px-3 font-mono text-[#6B7280] whitespace-nowrap">
-                            {log.ThoiGian}
+                          <td className={`py-2 px-3 text-[#4B5563] whitespace-nowrap ${UI.numCell}`}>
+                            {formatTimestampVN(log.ThoiGian)}
                           </td>
                           <td className="py-2 px-3 whitespace-nowrap">
                             {userMap.get(log.MaND)?.HoTen ?? log.MaND}
@@ -711,12 +713,12 @@ export function QuanTriModule({
                           <td className="py-2 px-3 font-mono text-[#374151] whitespace-nowrap">
                             {log.TenBang} · {log.MaBanGhi}
                           </td>
-                          <td className="py-2 px-3 font-mono text-[#6B7280] whitespace-nowrap">
+                          <td className={`py-2 px-3 text-[#4B5563] whitespace-nowrap ${UI.numCell}`}>
                             {log.DiaChiIP}
                           </td>
                           <td
                             className={`py-2 px-3 font-mono max-w-[160px] truncate ${
-                              broken ? 'text-[#B91C1C] font-bold' : 'text-[#6B7280]'
+                              broken ? 'text-[#B91C1C] font-bold' : 'text-[#4B5563]'
                             }`}
                             title={log.MaBam}
                           >
@@ -742,7 +744,7 @@ export function QuanTriModule({
       )}
 
       {/* ================================================================ */}
-      {/* TAB 4: BẢO MẬT (SCREEN 9 + KHÓA/YÊU CẦU + BẤT THƯỜNG + MINH CHỨNG) */}
+      {/* TAB 5: BẢO MẬT (TÁCH BẢNG & MÃ HÓA + BẤT THƯỜNG)                 */}
       {/* ================================================================ */}
       {activeTab === 'BAOMAT' && (
         <div className="space-y-4">
@@ -751,11 +753,9 @@ export function QuanTriModule({
               {(
                 [
                   { key: 'MA_HOA', label: 'Tách bảng & Mã hóa' },
-                  { key: 'YEUCAU_KHOA', label: 'Yêu cầu & Khóa mốc' },
                   ...(permissions.canReadBusinessData
-                    ? [{ key: 'BAT_THUONG', label: 'Bất thường' }]
+                    ? [{ key: 'BAT_THUONG', label: 'Phát hiện bất thường' }]
                     : []),
-                  { key: 'MINH_CHUNG', label: 'Minh chứng E1–E7' },
                 ] as Array<{ key: SecuritySubTab; label: string }>
               ).map((item, idx) => (
                 <button
@@ -775,7 +775,6 @@ export function QuanTriModule({
               ))}
             </div>
 
-            {/* 2-Mode Toggle at Top for Screen 9 */}
             {securitySubTab === 'MA_HOA' && (
               <div
                 role="group"
@@ -809,23 +808,21 @@ export function QuanTriModule({
             )}
           </div>
 
-          {/* SCREEN 9: THISINH_CB and THISINH_BM side by side */}
           {securitySubTab === 'MA_HOA' && (
             <div className="space-y-3">
               {!permissions.canReadBusinessData && (
-                <div className="px-3.5 py-2 bg-[#F9FAFB] border border-[#E5E7EB] rounded-[6px] text-[13px] text-[#4B5563]">
+                <div className="px-3.5 py-2 bg-[#F9FAFB] border border-[#E5E7EB] rounded-[6px] text-[13px] text-[#374151]">
                   Nhóm Quản trị chỉ xem cấu trúc bản mã, không đọc dữ liệu nghiệp vụ thí sinh.
                 </div>
               )}
 
               <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-                {/* Left Table: THISINH_CB */}
                 <section className={UI.tableWrap}>
                   <div className="px-4 py-2.5 border-b border-[#E5E7EB] flex items-center justify-between">
                     <h2 className="text-[14px] font-semibold font-mono text-[#1F3D2B]">
                       THISINH_CB
                     </h2>
-                    <span className="text-[12px] text-[#6B7280]">Thông tin cơ bản</span>
+                    <span className="text-[12px] text-[#4B5563]">Thông tin cơ bản</span>
                   </div>
                   <div className="overflow-x-auto max-h-[460px]">
                     <table className="w-full text-[12px] border-collapse">
@@ -833,7 +830,7 @@ export function QuanTriModule({
                         <tr className={UI.tableHeadRow}>
                           <th className="py-2 px-3">MaTS</th>
                           <th className="py-2 px-3">HoTen</th>
-                          <th className="py-2 px-3">NgaySinh</th>
+                          <th className="py-2 px-3 text-right">NgaySinh</th>
                           <th className="py-2 px-3">Vung</th>
                         </tr>
                       </thead>
@@ -846,8 +843,10 @@ export function QuanTriModule({
                             <td className="py-2 px-3 whitespace-nowrap">
                               {permissions.canReadBusinessData ? row.HoTen : '[Ẩn theo phân quyền]'}
                             </td>
-                            <td className="py-2 px-3 font-mono text-[#6B7280] whitespace-nowrap">
-                              {permissions.canReadBusinessData ? row.NgaySinh : '****-**-**'}
+                            <td className={`py-2 px-3 text-[#4B5563] whitespace-nowrap ${UI.numCell}`}>
+                              {permissions.canReadBusinessData
+                                ? formatDateVN(row.NgaySinh)
+                                : '**/**/****'}
                             </td>
                             <td className="py-2 px-3 font-mono text-[#4B5563] whitespace-nowrap">
                               {permissions.canReadBusinessData ? row.Vung : '***'}
@@ -859,13 +858,12 @@ export function QuanTriModule({
                   </div>
                 </section>
 
-                {/* Right Table: THISINH_BM (Monospace truncated ciphertext) */}
                 <section className={UI.tableWrap}>
                   <div className="px-4 py-2.5 border-b border-[#E5E7EB] flex items-center justify-between">
                     <h2 className="text-[14px] font-semibold font-mono text-[#1F3D2B]">
                       THISINH_BM
                     </h2>
-                    <span className="text-[12px] text-[#6B7280]">
+                    <span className="text-[12px] text-[#4B5563]">
                       {secMode === 'DECRYPT' ? 'Đã giải mã' : 'Bản mã AES-256-GCM'}
                     </span>
                   </div>
@@ -913,45 +911,218 @@ export function QuanTriModule({
             </div>
           )}
 
-          {securitySubTab === 'YEUCAU_KHOA' && (
-            <YeuCauVaKhoaMocPanel
-              db={db}
-              currentUser={currentUser}
-              systemDate={systemDate}
-              sessionRemainingSeconds={sessionRemainingSeconds}
-              accountExpiry={accountExpiry}
-              onCreateYeuCau={onCreateYeuCau}
-              onResolveYeuCau={onResolveYeuCau}
-              onToggleMilestoneLock={onToggleMilestoneLock}
-              onSimulateEditAfterLock={onSimulateEditAfterLock}
-              onApplyRetentionPolicy={onApplyRetentionPolicy}
-              onSimulateSessionExpire={onSimulateSessionExpire}
-              onExportBackup={onExportBackup}
-            />
-          )}
-
           {securitySubTab === 'BAT_THUONG' && permissions.canReadBusinessData && (
             <PhatHienBatThuongPanel db={db} />
-          )}
-
-          {securitySubTab === 'MINH_CHUNG' && (
-            <MinhChungPanel
-              db={db}
-              currentUser={currentUser}
-              systemDate={systemDate}
-              onCancelApplication={onCancelApplication}
-              onCreateYeuCau={onCreateYeuCau}
-              onResolveYeuCau={onResolveYeuCau}
-              onNavigateMenu={onNavigateMenu}
-            />
           )}
         </div>
       )}
 
       {/* ================================================================ */}
-      {/* TAB 5: KIỂM THỬ (SCREEN 10)                                      */}
+      {/* TAB 6: KIỂM THỬ                                                  */}
       {/* ================================================================ */}
       {activeTab === 'KIEMTHU' && <KiemThuPanel db={db} />}
+
+      {/* ================================================================ */}
+      {/* TAB 7: MINH CHỨNG E1–E7                                          */}
+      {/* ================================================================ */}
+      {activeTab === 'MINHCHUNG' && (
+        <MinhChungPanel
+          db={db}
+          currentUser={currentUser}
+          systemDate={systemDate}
+          onCancelApplication={onCancelApplication}
+          onCreateYeuCau={onCreateYeuCau}
+          onResolveYeuCau={onResolveYeuCau}
+          onNavigateMenu={onNavigateMenu}
+        />
+      )}
+
+      {/* ================================================================ */}
+      {/* DRAWER: THÊM NGƯỜI DÙNG                                          */}
+      {/* ================================================================ */}
+      <RightDrawer
+        open={showAddUser && permissions.canManageUsers}
+        title="Thêm người dùng"
+        onClose={() => setShowAddUser(false)}
+        footer={
+          <div className="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setShowAddUser(false)}
+              className={UI.btnSecondary}
+            >
+              Hủy
+            </button>
+            <button
+              type="button"
+              disabled={!isUserFormValid}
+              onClick={async () => {
+                setUserTouched({ tenDangNhap: true, hoTen: true, hieuLucDen: true });
+                if (!isUserFormValid) return;
+                const ok = await onAddUser({
+                  TenDangNhap: tenDangNhap.trim(),
+                  HoTen: hoTen.trim(),
+                  MaNhom: maNhom,
+                  MaChungThu: maChungThu.trim() || `PKI-BQP-2026-${Date.now().toString().slice(-4)}`,
+                  HieuLucTu: hieuLucTu,
+                  HieuLucDen: hieuLucDen,
+                });
+                if (ok) {
+                  setTenDangNhap('');
+                  setHoTen('');
+                  setMaChungThu('');
+                  setUserTouched({});
+                  setShowAddUser(false);
+                }
+              }}
+              className={UI.btnPrimary}
+            >
+              Lưu
+            </button>
+          </div>
+        }
+      >
+        <div className="space-y-4">
+          <div>
+            <label htmlFor="u-username" className="block text-[13px] font-medium text-[#374151] mb-1">
+              Tên đăng nhập *
+            </label>
+            <input
+              id="u-username"
+              type="text"
+              value={tenDangNhap}
+              onChange={(e) => setTenDangNhap(e.target.value)}
+              onBlur={() => setUserTouched((p) => ({ ...p, tenDangNhap: true }))}
+              placeholder="VD: canbo_tt02"
+              className={`${
+                userTouched.tenDangNhap && userErrors.tenDangNhap ? UI.inputError : UI.input
+              } w-full font-mono`}
+            />
+            <FieldError message={userTouched.tenDangNhap ? userErrors.tenDangNhap : null} />
+          </div>
+
+          <div>
+            <label htmlFor="u-hoten" className="block text-[13px] font-medium text-[#374151] mb-1">
+              Họ và tên *
+            </label>
+            <input
+              id="u-hoten"
+              type="text"
+              value={hoTen}
+              onChange={(e) => setHoTen(e.target.value)}
+              onBlur={() => setUserTouched((p) => ({ ...p, hoTen: true }))}
+              placeholder="Thiếu tá Nguyễn Văn A"
+              className={`${
+                userTouched.hoTen && userErrors.hoTen ? UI.inputError : UI.input
+              } w-full`}
+            />
+            <FieldError message={userTouched.hoTen ? userErrors.hoTen : null} />
+          </div>
+
+          <div>
+            <label htmlFor="u-role" className="block text-[13px] font-medium text-[#374151] mb-1">
+              Nhóm quyền *
+            </label>
+            <select
+              id="u-role"
+              value={maNhom}
+              onChange={(e) => setMaNhom(e.target.value as MaNhomQuyen)}
+              className={`${UI.select} w-full`}
+            >
+              {ALL_ROLES.map((r) => (
+                <option key={r} value={r}>
+                  {LABELS_NHOM_QUYEN[r]}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label htmlFor="u-pki" className="block text-[13px] font-medium text-[#374151] mb-1">
+              Chứng thư PKI
+            </label>
+            <input
+              id="u-pki"
+              type="text"
+              value={maChungThu}
+              onChange={(e) => setMaChungThu(e.target.value)}
+              placeholder="PKI-BQP-2026-..."
+              className={`${UI.input} w-full font-mono`}
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label htmlFor="u-tu" className="block text-[13px] font-medium text-[#374151] mb-1">
+                Hiệu lực từ
+              </label>
+              <input
+                id="u-tu"
+                type="date"
+                value={hieuLucTu}
+                onChange={(e) => setHieuLucTu(e.target.value)}
+                className={`${UI.input} w-full font-mono`}
+              />
+            </div>
+            <div>
+              <label htmlFor="u-den" className="block text-[13px] font-medium text-[#374151] mb-1">
+                Hiệu lực đến
+              </label>
+              <input
+                id="u-den"
+                type="date"
+                value={hieuLucDen}
+                onChange={(e) => setHieuLucDen(e.target.value)}
+                onBlur={() => setUserTouched((p) => ({ ...p, hieuLucDen: true }))}
+                className={`${
+                  userTouched.hieuLucDen && userErrors.hieuLucDen ? UI.inputError : UI.input
+                } w-full font-mono`}
+              />
+              <FieldError message={userTouched.hieuLucDen ? userErrors.hieuLucDen : null} />
+            </div>
+          </div>
+        </div>
+      </RightDrawer>
+
+      {/* Confirm Toggle Lock User */}
+      <ConfirmDialog
+        open={Boolean(confirmToggleUser)}
+        title={
+          confirmToggleUser?.TrangThai === 'HoatDong'
+            ? `Tạm khóa tài khoản ${confirmToggleUser?.TenDangNhap}?`
+            : `Mở khóa tài khoản ${confirmToggleUser?.TenDangNhap}?`
+        }
+        message={
+          confirmToggleUser?.TrangThai === 'HoatDong'
+            ? 'Tài khoản sẽ không thể đăng nhập cho đến khi được mở khóa.'
+            : 'Tài khoản sẽ được khôi phục trạng thái hoạt động.'
+        }
+        confirmLabel={confirmToggleUser?.TrangThai === 'HoatDong' ? 'Tạm khóa' : 'Mở khóa'}
+        danger={confirmToggleUser?.TrangThai === 'HoatDong'}
+        onCancel={() => setConfirmToggleUser(null)}
+        onConfirm={() => {
+          if (!confirmToggleUser) return;
+          const u = confirmToggleUser;
+          setConfirmToggleUser(null);
+          void onUpdateUser(u.MaND, {
+            TrangThai: u.TrangThai === 'HoatDong' ? 'TamKhoa' : 'HoatDong',
+            resetLock: u.TrangThai !== 'HoatDong',
+          });
+        }}
+      />
+
+      {/* Confirm Bulk Export CSV */}
+      <ConfirmDialog
+        open={confirmExportOpen}
+        title="Xuất tệp CSV quản trị?"
+        message="Tệp CSV sẽ được tải trực tiếp xuống thiết bị của bạn."
+        confirmLabel="Xuất CSV"
+        onCancel={() => setConfirmExportOpen(false)}
+        onConfirm={() => {
+          setConfirmExportOpen(false);
+          exportCsv();
+        }}
+      />
     </div>
   );
 }
