@@ -163,7 +163,7 @@ export const CN_FUNCTION_MATRIX_20: CnFunctionMatrixItem[] = [
     moDunTuongUng: 'Nhập học (NhapHocModule)',
     targetMenu: 'nhap_hoc',
     trangThai: 'DAY_DU',
-    ghiChuKiemChung: 'Phân quyền chặt cho BAN_KHAM_PHUC_TRA cập nhật KetQuaPhucTra; ghi nhật ký chuỗi băm.',
+    ghiChuKiemChung: 'Phân quyền chặt cho BAN_KHAM_PHUC_TRA cập nhật KQKham (kèm LyDo bắt buộc khi KHONG_DAT); ghi nhật ký chuỗi băm.',
   },
   {
     stt: 15,
@@ -228,36 +228,36 @@ export const CN_FUNCTION_MATRIX_20: CnFunctionMatrixItem[] = [
     ghiChuKiemChung: 'Đọc riêng bản KQ_CONGBO không lộ THISINH_BM, che tên, chặn >5 truy vấn/60s; kèm 8 nhóm CERD, E1–E7, TN01–TN05.',
   },
 
-  // Phân hệ ISR: Thông tin – Giám sát – Xác minh (3 CN bổ sung: CN5.4 – CN5.6)
+  // Phân hệ Tình báo – Giám sát – Trinh sát (ISR mục 5.10: CN5.4 – CN5.6)
   {
     stt: 21,
     maCN: 'CN5.4',
-    nhomNghiepVu: 'Phân hệ ISR (I · S · R)',
-    tenChucNang: 'Thông tin tổng hợp ISR_TONGHOP theo ngày hệ thống, biểu đồ xu hướng & tô đỏ tỷ lệ nguồn < 1.5',
-    moDunTuongUng: 'Báo cáo & Hỗ trợ QĐ → ISR (Tab I)',
-    targetMenu: 'bao_cao',
+    nhomNghiepVu: 'Tình báo – Trinh sát (ISR 5.10)',
+    tenChucNang: 'Tình báo (I): Tin báo mã hóa (TINBAO), 6 quy tắc dấu hiệu (I01–I06) & Bản tin mật tuần (BANTIN_TB)',
+    moDunTuongUng: 'Tình báo – Trinh sát (TinhBaoTrinhSatModule)',
+    targetMenu: 'tinh_bao',
     trangThai: 'DAY_DU',
-    ghiChuKiemChung: 'Tổng hợp theo Đơn vị/Ngành/Vùng/Giới tính, ghi NHATKY; phân quyền đọc riêng cho Lãnh đạo HĐTS và Ban Thư ký.',
+    ghiChuKiemChung: 'Công thức gộp 1 - Π(1 - w_i), ngưỡng ≥ 0.6 đề nghị trinh sát, không tự đổi TrangThai, ghi NHATKY VIEW khi xem.',
   },
   {
     stt: 22,
     maCN: 'CN5.5',
-    nhomNghiepVu: 'Phân hệ ISR (I · S · R)',
-    tenChucNang: 'Giám sát quy tắc ISR_QUYTAC & Hộp cảnh báo ISR_CANHBAO (Tiến độ · Hồ sơ · An toàn, chống trùng)',
-    moDunTuongUng: 'Báo cáo & Hỗ trợ QĐ → ISR (Tab S)',
+    nhomNghiepVu: 'Tình báo – Trinh sát (ISR 5.10)',
+    tenChucNang: 'Giám sát (S): Quét & xử lý cảnh báo vận hành/ATTT (CANHBAO) trong Báo cáo',
+    moDunTuongUng: 'Báo cáo → Cảnh báo (IsrModulePanel)',
     targetMenu: 'bao_cao',
     trangThai: 'DAY_DU',
-    ghiChuKiemChung: 'Sửa ngưỡng/bật-tắt 8 quy tắc, quét chống trùng (MaQT, DoiTuong), xử lý Tiếp nhận/Đã xử lý ghi NguoiXuLy, NgayXuLy, NHATKY.',
+    ghiChuKiemChung: 'Quét chống trùng CANHBAO (DSS1, DSS2, sửa sau khóa, xuất >500/giờ, ngoài giờ, chuỗi NHATKY đứt), xác nhận DA_NHAN/DA_XU_LY.',
   },
   {
     stt: 23,
     maCN: 'CN5.6',
-    nhomNghiepVu: 'Phân hệ ISR (I · S · R)',
-    tenChucNang: 'Xác minh hồ sơ 6 tiêu chí ISR_XACMINH (CCCD, gần-trùng, sức khỏe, tỉnh-vùng, QR HMAC, khuôn mặt MÔ PHỎNG)',
-    moDunTuongUng: 'ISR (Tab R), Chi tiết hồ sơ & Màn nhập học',
-    targetMenu: 'bao_cao',
+    nhomNghiepVu: 'Tình báo – Trinh sát (ISR 5.10)',
+    tenChucNang: 'Trinh sát (R): Giao nhiệm vụ hồ sơ/kỹ thuật (NHIEMVU_TS), ghi kết quả (KETQUA_TS) & phản hồi quy tắc',
+    moDunTuongUng: 'Tình báo – Trinh sát (TinhBaoTrinhSatModule)',
+    targetMenu: 'tinh_bao',
     trangThai: 'DAY_DU',
-    ghiChuKiemChung: 'Đặt nút Xác minh tại 3 vị trí; Nghi vấn chỉ gắn cờ (không tự đổi HOSO.TrangThai); bắt buộc SoD Người lập ≠ Người xác minh.',
+    ghiChuKiemChung: 'HOSO.DangXacMinh=1 chặn TRUNG_TUYEN/DA_NHAP_HOC; XAC_NHAN tự tạo YEUCAU_THAYDOI 2 người; LOAI_TRU gỡ cờ & đóng dấu hiệu.',
   },
 ];
 
@@ -288,9 +288,9 @@ export const DEMO_SCRIPT_10_MIN: DemoScriptStep[] = [
     objective:
       'Chứng minh ứng dụng chạy 1 tệp HTML độc lập không CDN/mạng, mở Cổng tra cứu KQ_CONGBO (che tên + giới hạn 5 lượt/phút), sau đó đăng nhập PBKDF2 + Token PKI.',
     talkingPoints: [
-      'Nhấn "Về trạng thái demo" để bảo đảm 32 bảng Phụ lục B và 280 hồ sơ mẫu ở trạng thái sạch.',
+      'Nhấn "Về trạng thái demo" để bảo đảm 65 bảng Schema v3 (khớp 100% SQL Server TUYENSINH_MTA) và 280 hồ sơ mẫu (HS26-0001..HS26-0280) ở trạng thái sạch.',
       'Mở Cổng tra cứu công khai: tìm mã hồ sơ trúng tuyển -> chỉ thấy họ tên che (Ng*** M*** Q***) từ KQ_CONGBO, không lộ dữ liệu mật.',
-      'Đăng nhập Lãnh đạo HĐTS (chứng thư số PKI), giới thiệu 8 nhóm quyền và quy tắc không xóa vật lý (QuyenD = false).',
+      'Đăng nhập Lãnh đạo HĐTS (chứng thư số PKI), giới thiệu 8 nhóm quyền và quy tắc không xóa vật lý (QuyenD = 0).',
     ],
     actionLabel: 'Mở Cổng tra cứu công khai',
     target: 'cong_tra_cuu',

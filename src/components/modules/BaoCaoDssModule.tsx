@@ -1,12 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Download, Maximize2, Printer, RotateCcw } from 'lucide-react';
-import type { DatabaseState, NGUOIDUNG, SecurityAlertItem } from '../../types/schema';
-import type { RolePermissions } from '../../utils/rbac';
 import type {
-  RunIsrVerificationError,
-  RunIsrVerificationOptions,
-  RunIsrVerificationResult,
-} from '../../utils/isrEngine';
+  CANHBAO,
+  DatabaseState,
+  NGUOIDUNG,
+  SecurityAlertItem,
+} from '../../types/schema';
+import type { RolePermissionSet } from '../../utils/rbac';
 import {
   compute3YearMovingAverageP,
   computeDssCommandCenter,
@@ -30,39 +30,23 @@ interface BaoCaoDssModuleProps {
   db: DatabaseState;
   systemDate: string;
   currentUser: NGUOIDUNG;
-  permissions: RolePermissions;
+  permissions: RolePermissionSet;
   runtimeAlerts?: SecurityAlertItem[];
-  onAggregateIsrTongHop: (
-    maDot: string
-  ) => Promise<{ ok: true; count: number } | { ok: false; error: string }>;
-  onUpdateIsrQuyTac: (
-    maQT: string,
-    patch: { Nguong?: number; BatTat?: boolean }
-  ) => Promise<boolean>;
   onScanIsrAlerts: (
     maDot: string
-  ) => Promise<
-    | { ok: true; newCount: number; skippedDuplicates: number; scannedRulesCount: number }
-    | { ok: false; error: string }
-  >;
+  ) => Promise<{ addedCanhBao: number; addedDauHieu: number }>;
   onUpdateIsrCanhBaoStatus: (
-    maCB: string,
-    nextStatus: 'DANG_XU_LY' | 'DA_XU_LY'
+    maCB: number,
+    nextStatus: CANHBAO['TrangThaiXuLy']
   ) => Promise<boolean>;
-  onVerifyIsrApplication: (
-    maHS: string,
-    options?: RunIsrVerificationOptions
-  ) => Promise<RunIsrVerificationResult | RunIsrVerificationError>;
 }
 
 type ReportTab =
+  | 'TIEN_DO'
   | 'CANH_BAO'
   | 'NGUON_TUYEN'
   | 'DU_BI'
   | 'TU_DONG_HOA'
-  | 'THONG_TIN'
-  | 'GIAM_SAT'
-  | 'XAC_MINH'
   | 'MAU_BC';
 
 function dssLevelToDot(level: DssAlertLevel): { dot: 'red' | 'yellow' | 'green'; label: string } {
@@ -77,14 +61,14 @@ export function BaoCaoDssModule({
   currentUser,
   permissions,
   runtimeAlerts = [],
-  onAggregateIsrTongHop,
-  onUpdateIsrQuyTac,
   onScanIsrAlerts,
   onUpdateIsrCanhBaoStatus,
-  onVerifyIsrApplication,
 }: BaoCaoDssModuleProps) {
-  const initialSuggestedP = useMemo(() => compute3YearMovingAverageP().overallMovingAvgP, []);
-  const [activeTab, setActiveTab] = useState<ReportTab>('CANH_BAO');
+  const initialSuggestedP = useMemo(
+    () => compute3YearMovingAverageP(db.LICHSU_NHAPHOC).overallMovingAvgP,
+    [db.LICHSU_NHAPHOC]
+  );
+  const [activeTab, setActiveTab] = useState<ReportTab>('TIEN_DO');
   const [selectedDot, setSelectedDot] = useState('DOT2026');
   const [dss1Mode, setDss1Mode] = useState<'REPORT_SAMPLE' | 'LIVE_DB'>('REPORT_SAMPLE');
   const [includeNearDeadlineDemo, setIncludeNearDeadlineDemo] = useState(false);
@@ -132,28 +116,29 @@ export function BaoCaoDssModule({
     URL.revokeObjectURL(url);
   };
 
+  const openCanhBaoCount = useMemo(
+    () => db.CANHBAO.filter((c) => c.TrangThaiXuLy !== 'DA_XU_LY').length,
+    [db.CANHBAO]
+  );
+
   const tabs = useMemo(
     () => [
-      { key: 'CANH_BAO' as const, label: 'Cảnh báo' },
+      { key: 'TIEN_DO' as const, label: 'Tiến độ' },
+      { key: 'CANH_BAO' as const, label: 'Cảnh báo', count: openCanhBaoCount },
       { key: 'NGUON_TUYEN' as const, label: 'Nguồn tuyển' },
       { key: 'DU_BI' as const, label: 'Dự bị' },
       { key: 'TU_DONG_HOA' as const, label: 'Tự động hóa' },
-      ...(permissions.canReadIsrTongHop ? [{ key: 'THONG_TIN' as const, label: 'Thông tin' }] : []),
-      ...(permissions.canManageIsrCanhBao ? [{ key: 'GIAM_SAT' as const, label: 'Giám sát' }] : []),
-      ...(permissions.canVerifyIsrHoSo ? [{ key: 'XAC_MINH' as const, label: 'Xác minh' }] : []),
       { key: 'MAU_BC' as const, label: 'Mẫu BC' },
     ],
-    [permissions.canManageIsrCanhBao, permissions.canReadIsrTongHop, permissions.canVerifyIsrHoSo]
+    [openCanhBaoCount]
   );
 
   const cnCodeByTab: Record<ReportTab, string> = {
-    CANH_BAO: 'CN5.1',
+    TIEN_DO: 'CN5.1',
+    CANH_BAO: 'CN5.5',
     NGUON_TUYEN: 'CN5.1',
     DU_BI: 'CN5.1',
     TU_DONG_HOA: 'CN5.3',
-    THONG_TIN: 'CN5.4',
-    GIAM_SAT: 'CN5.5',
-    XAC_MINH: 'CN5.6',
     MAU_BC: 'CN5.2',
   };
 
@@ -203,9 +188,9 @@ export function BaoCaoDssModule({
       <TabBar<ReportTab> activeKey={activeTab} onChange={setActiveTab} tabs={tabs} />
 
       {/* ================================================================ */}
-      {/* TAB 1: CẢNH BÁO (DSS1 & DSS2 — small colored dots, no row tint)  */}
+      {/* TAB 1: TIẾN ĐỘ (DSS1 & DSS2)                                     */}
       {/* ================================================================ */}
-      {activeTab === 'CANH_BAO' && (
+      {activeTab === 'TIEN_DO' && (
         <div className="space-y-4">
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
             <div className={`${UI.card} p-4`}>
@@ -517,22 +502,16 @@ export function BaoCaoDssModule({
       {/* TAB 4: TỰ ĐỘNG HÓA (SCREEN 8) */}
       {activeTab === 'TU_DONG_HOA' && <CommandAutomationSandbox />}
 
-      {/* TABS 5, 6, 7: ISR (Thông tin / Giám sát / Xác minh) */}
-      {(activeTab === 'THONG_TIN' || activeTab === 'GIAM_SAT' || activeTab === 'XAC_MINH') && (
+      {/* TAB S – GIÁM SÁT: CẢNH BÁO (CANHBAO) */}
+      {activeTab === 'CANH_BAO' && (
         <IsrModulePanel
           db={db}
           selectedDot={selectedDot}
           systemDate={systemDate}
           currentUser={currentUser}
           permissions={permissions}
-          forcedSubTab={
-            activeTab === 'THONG_TIN' ? 'I' : activeTab === 'GIAM_SAT' ? 'S' : 'R'
-          }
-          onAggregateIsrTongHop={onAggregateIsrTongHop}
-          onUpdateIsrQuyTac={onUpdateIsrQuyTac}
           onScanIsrAlerts={onScanIsrAlerts}
           onUpdateIsrCanhBaoStatus={onUpdateIsrCanhBaoStatus}
-          onVerifyIsrApplication={onVerifyIsrApplication}
         />
       )}
 

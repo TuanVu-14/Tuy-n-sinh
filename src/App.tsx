@@ -9,18 +9,19 @@ import { HoSoModule } from './components/modules/HoSoModule';
 import { KichBanDemoPage } from './components/modules/KichBanDemoPage';
 import { NhapHocModule } from './components/modules/NhapHocModule';
 import { QuanTriModule } from './components/modules/QuanTriModule';
+import { TinhBaoTrinhSatModule } from './components/modules/TinhBaoTrinhSatModule';
 import { TongQuanModule } from './components/modules/TongQuanModule';
 import { XetTuyenModule } from './components/modules/XetTuyenModule';
 import { TableSkeleton, UiPrefsProvider } from './components/ui/AdminUi';
 import { useAdmissionStore } from './hooks/useAdmissionStore';
 import type { MenuKey } from './types/schema';
 import {
-  ROLE_PERMISSIONS,
   canAccessMenu,
   getDefaultMenuForRole,
+  getPermissions,
 } from './utils/rbac';
 
-const ACTIVE_MENU_KEY = 'mta_tsqs_active_menu_v2';
+const ACTIVE_MENU_KEY = 'mta_tsqs_active_menu_v3';
 
 export default function App() {
   const store = useAdmissionStore();
@@ -107,6 +108,8 @@ export default function App() {
         nhomNds={store.db.NHOMND}
         lockState={store.lockState}
         systemDate={store.systemDate}
+        schemaResetNotice={store.schemaResetNotice}
+        onDismissSchemaResetNotice={store.dismissSchemaResetNotice}
         onLogin={async (username, password, usePkiToken, pkiSerial) => {
           const result = await store.login(username, password, usePkiToken, pkiSerial);
           if (result.ok) {
@@ -120,7 +123,7 @@ export default function App() {
     );
   }
 
-  const permissions = ROLE_PERMISSIONS[currentUser.MaNhom];
+  const permissions = getPermissions(currentUser.MaNhom);
   const safeActiveMenu: MenuKey = canAccessMenu(currentUser.MaNhom, activeMenu)
     ? activeMenu
     : getDefaultMenuForRole(currentUser.MaNhom);
@@ -131,6 +134,18 @@ export default function App() {
 
   const isQuanTriChucNang = safeActiveMenu === 'quan_tri' && activeSubTab === 'chuc_nang';
   const isQuanTriDemo = safeActiveMenu === 'quan_tri' && activeSubTab === 'kich_ban_demo';
+
+  const handleDownloadBackup = async () => {
+    const json = await store.exportBackupJson();
+    if (!json) return;
+    const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `hvktqs-tsqs-v3-backup-${store.systemDate}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
 
   return (
     <UiPrefsProvider>
@@ -143,17 +158,22 @@ export default function App() {
         sessionRemainingSeconds={store.sessionRemainingSeconds}
         isSessionLocked={store.isSessionLocked}
         accountExpiry={store.accountExpiry}
+        schemaResetNotice={store.schemaResetNotice}
+        onDismissSchemaResetNotice={store.dismissSchemaResetNotice}
         isOfflineMode={store.isOfflineMode}
         offlinePendingCount={offlinePendingCount}
         unsynced24hStatus={store.unsynced24hStatus}
-        onToggleOfflineMode={() => store.toggleOfflineMode(!store.isOfflineMode)}
+        onToggleOfflineMode={store.toggleOfflineMode}
         onChangeSystemDate={store.setSystemDate}
         onSelectNav={handleSelectNav}
         onOpenPublicLookup={() => setPublicLookupOpen(true)}
         onUnlockSession={store.unlockSession}
         onLogout={store.logout}
-        onExportBackup={store.exportBackupJson}
-        onImportBackup={store.importBackupJson}
+        onExportBackup={handleDownloadBackup}
+        onImportBackup={async (jsonText) => {
+          const res = await store.importBackupJson(jsonText);
+          return res.ok;
+        }}
         onRestoreSeed={store.restoreSeedData}
         toast={store.toast}
         onClearToast={store.clearToast}
@@ -195,6 +215,7 @@ export default function App() {
             permissions={permissions}
             currentUser={currentUser}
             systemDate={store.systemDate}
+            maskedCccdMap={store.maskedCccdMap}
             requestedSubTab={activeSubTab}
             onSubTabChange={(sub) => setActiveSubTab(sub)}
             onReceiveSingle={store.receiveSingleApplication}
@@ -203,6 +224,7 @@ export default function App() {
             onCancelApplication={store.cancelApplicationByStatus}
             onResolveYeuCau={store.resolveYeuCauThayDoi}
             onVerifyIsrApplication={store.verifyIsrApplication}
+            onClearDangXacMinh={store.clearHosoDangXacMinh}
           />
         )}
 
@@ -211,6 +233,7 @@ export default function App() {
             db={store.db}
             currentUser={currentUser}
             systemDate={store.systemDate}
+            maskedCccdMap={store.maskedCccdMap}
             cutoffPlans={store.cutoffPlans}
             cutoffWorkflows={store.cutoffWorkflows}
             supplementalRequests={store.supplementalRequests}
@@ -235,6 +258,7 @@ export default function App() {
             currentUser={currentUser}
             permissions={permissions}
             systemDate={store.systemDate}
+            maskedCccdMap={store.maskedCccdMap}
             supplementalRequests={store.supplementalRequests}
             isOfflineMode={store.isOfflineMode}
             offlineQueue={store.offlineQueue}
@@ -263,16 +287,31 @@ export default function App() {
             currentUser={currentUser}
             permissions={permissions}
             runtimeAlerts={store.runtimeAlerts}
-            onAggregateIsrTongHop={store.aggregateIsrTongHop}
-            onUpdateIsrQuyTac={store.updateIsrQuyTac}
             onScanIsrAlerts={store.scanIsrAlerts}
             onUpdateIsrCanhBaoStatus={store.updateIsrCanhBaoStatus}
-            onVerifyIsrApplication={store.verifyIsrApplication}
           />
         )}
 
+        {safeActiveMenu === 'tinh_bao' &&
+          (permissions.canAccessIsrIntelligence || permissions.canViewIsrTechnicalTasksOnly) && (
+            <TinhBaoTrinhSatModule
+              db={store.db}
+              currentUser={currentUser}
+              systemDate={store.systemDate}
+              onAddTinBao={store.addIsrTinBao}
+              onRunIntelligenceRules={store.runIntelligenceRules}
+              onUpdateQuyTac={store.updateIsrQuyTac}
+              onCreateWeeklyBanTin={store.createWeeklyBanTinTb}
+              onApproveBanTin={store.approveBanTinTbAction}
+              onAssignReconTask={store.assignReconTask}
+              onRecordReconResult={store.recordReconResult}
+              onLogAuditView={store.logAuditView}
+            />
+          )}
+
         {isQuanTriChucNang && (
           <ChucNangTrangThaiPage
+            db={store.db}
             currentRole={currentUser.MaNhom}
             onNavigateMenu={handleSelectMenu}
             onOpenPublicLookup={() => setPublicLookupOpen(true)}
@@ -293,6 +332,8 @@ export default function App() {
             db={store.db}
             currentUser={currentUser}
             systemDate={store.systemDate}
+            lockedMilestones={store.lockedMilestones}
+            maskedCccdMap={store.maskedCccdMap}
             sessionRemainingSeconds={store.sessionRemainingSeconds}
             accountExpiry={store.accountExpiry}
             runtimeAlerts={store.runtimeAlerts}
@@ -312,9 +353,20 @@ export default function App() {
             onSimulateOffHoursLogin={store.simulateOffHoursLogin}
             onApplyRetentionPolicy={store.applyRetentionPolicy}
             onSimulateSessionExpire={store.simulateSessionExpire}
-            onExportBackup={store.exportBackupJson}
+            onExportBackup={handleDownloadBackup}
             onCancelApplication={store.cancelApplicationByStatus}
             onNavigateMenu={handleSelectMenu}
+            dataSourceMode={store.dataSourceMode}
+            sqlBridgeUrl={store.sqlBridgeUrl}
+            bridgeStatusMessage={store.sqlBridgeMessage}
+            lastBridgeHealth={store.sqlBridgeHealth}
+            lastBridgeAuditVerify={store.sqlBridgeAuditVerify}
+            onChangeDataSourceMode={store.setDataSourceMode}
+            onChangeSqlBridgeUrl={store.setSqlBridgeUrl}
+            onTestSqlBridge={store.testSqlBridge}
+            onPushToSqlServer={store.pushToSqlServer}
+            onPullFromSqlServer={store.pullFromSqlServer}
+            onVerifyNhatKyOnSqlServer={store.verifyNhatKyOnSqlServer}
           />
         )}
       </AppShell>

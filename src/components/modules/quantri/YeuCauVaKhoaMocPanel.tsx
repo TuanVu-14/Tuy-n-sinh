@@ -10,10 +10,11 @@ import {
 } from 'lucide-react';
 import type {
   DatabaseState,
-  LoaiYeuCauThayDoi,
+  MilestoneLockRecord,
   NGUOIDUNG,
   StepUpAuthVerification,
 } from '../../../types/schema';
+import { getNguoiDungHoTen } from '../../../utils/schemaHelpers';
 import { countTotalExportRecords } from '../../../utils/securityMonitor';
 import { StepUpAuthModal } from '../../StepUpAuthModal';
 import {
@@ -30,35 +31,41 @@ interface YeuCauVaKhoaMocPanelProps {
   db: DatabaseState;
   currentUser: NGUOIDUNG;
   systemDate: string;
+  lockedMilestones: MilestoneLockRecord[];
   sessionRemainingSeconds: number;
   accountExpiry: { expired: boolean; reason: string | null };
   onCreateYeuCau: (input: {
-    MaHS: string;
-    LoaiYeuCau: LoaiYeuCauThayDoi;
-    NoiDung: string;
-  }) => Promise<{ ok: true; maYC: string } | { ok: false; error: string }>;
+    TenBang: string;
+    MaBanGhi: string;
+    GiaTriCu: string;
+    GiaTriMoi: string;
+    LyDo: string;
+    CanCu: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
   onResolveYeuCau: (
-    maYC: string,
+    maYC: number,
     decision: 'DA_DUYET' | 'TU_CHOI',
-    alternateApprover?: { username: string; password: string }
-  ) => Promise<{ ok: true } | { ok: false; error: string }>;
+    ghiChuDuyet?: string
+  ) => Promise<{ ok: boolean; error?: string }>;
   onToggleMilestoneLock: (
+    maDot: string,
     maMoc: string,
-    lock: boolean,
-    stepUp?: StepUpAuthVerification
+    lock: boolean
   ) => Promise<boolean>;
-  onSimulateEditAfterLock: (maMoc?: string) => Promise<void>;
+  onSimulateEditAfterLock: () => Promise<void>;
   onApplyRetentionPolicy: () => Promise<{ anonymizedCount: number }>;
   onSimulateSessionExpire: () => Promise<void>;
   onExportBackup: (stepUp?: StepUpAuthVerification) => Promise<void>;
 }
 
-const LOAI_YEU_CAU_OPTIONS: { value: LoaiYeuCauThayDoi; label: string }[] = [
-  { value: 'BO_SUNG_GIAY_TO', label: 'Bổ sung giấy tờ' },
-  { value: 'DIEU_CHINH_DIEM', label: 'Điều chỉnh điểm / ưu tiên' },
-  { value: 'CHINH_SUA_THONG_TIN', label: 'Chỉnh sửa thông tin' },
-  { value: 'MO_KHOA_HO_SO', label: 'Mở khóa mốc / hồ sơ' },
-  { value: 'HUY_HO_SO', label: 'Hủy hồ sơ (DA_HUY)' },
+const TEN_BANG_OPTIONS = [
+  'HOSO',
+  'THISINH_CB',
+  'DIEMTHI',
+  'DIEMCHUAN',
+  'CHITIEU',
+  'NHAPHOC',
+  'KEHOACH_MOC',
 ];
 
 const STATUS_LABEL: Record<string, { label: string; cls: string }> = {
@@ -70,7 +77,7 @@ const STATUS_LABEL: Record<string, { label: string; cls: string }> = {
 export function YeuCauVaKhoaMocPanel({
   db,
   currentUser,
-  systemDate,
+  lockedMilestones,
   sessionRemainingSeconds,
   accountExpiry,
   onCreateYeuCau,
@@ -86,40 +93,39 @@ export function YeuCauVaKhoaMocPanel({
   );
   const [searchQuery, setSearchQuery] = useState('');
 
-  // Drawer create form
+  // Drawer create form (Schema v2 YEUCAU_THAYDOI fields)
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [maHSInput, setMaHSInput] = useState(db.HOSO[0]?.MaHS ?? 'HS26-0001');
-  const [loaiYeuCau, setLoaiYeuCau] = useState<LoaiYeuCauThayDoi>('CHINH_SUA_THONG_TIN');
-  const [noiDung, setNoiDung] = useState('');
+  const [tenBangInput, setTenBangInput] = useState('HOSO');
+  const [maBanGhiInput, setMaBanGhiInput] = useState(db.HOSO[0]?.MaHS ?? 'HS26-0001');
+  const [giaTriCuInput, setGiaTriCuInput] = useState('MaDTUT=00');
+  const [giaTriMoiInput, setGiaTriMoiInput] = useState('MaDTUT=01');
+  const [lyDoInput, setLyDoInput] = useState('');
+  const [canCuInput, setCanCuInput] = useState('Công văn bổ sung hồ sơ ưu tiên');
   const [touched, setTouched] = useState<Record<string, boolean>>({});
 
   const formErrors = useMemo(() => {
     const errs: Record<string, string> = {};
-    if (!maHSInput.trim()) errs.maHS = 'Vui lòng nhập mã hồ sơ.';
-    if (noiDung.trim().length < 5) errs.noiDung = 'Nhập nội dung đề xuất (tối thiểu 5 ký tự).';
+    if (!maBanGhiInput.trim()) errs.maBanGhi = 'Vui lòng nhập mã bản ghi.';
+    if (lyDoInput.trim().length < 5) errs.lyDo = 'Nhập lý do đề xuất (tối thiểu 5 ký tự).';
+    if (canCuInput.trim().length < 3) errs.canCu = 'Nhập căn cứ văn bản.';
     return errs;
-  }, [maHSInput, noiDung]);
+  }, [maBanGhiInput, lyDoInput, canCuInput]);
 
   const isFormValid = Object.keys(formErrors).length === 0;
 
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
 
-  // Confirm Dialog for Duyệt / Từ chối / Khóa mốc / Xuất hàng loạt
+  // Confirm Dialog for Duyệt / Từ chối / Khóa mốc
   const [pendingDecision, setPendingDecision] = useState<{
-    maYC: string;
+    maYC: number;
     decision: 'DA_DUYET' | 'TU_CHOI';
   } | null>(null);
-  const [pendingLockMoc, setPendingLockMoc] = useState<{ maMoc: string; tenMoc: string } | null>(
-    null
-  );
-
-  // Optional alternate approver inline state
-  const [altTargetMaYC, setAltTargetMaYC] = useState<string | null>(null);
-  const [altUsername, setAltUsername] = useState(
-    db.NGUOIDUNG.find((u) => u.MaND !== currentUser.MaND)?.TenDangNhap ?? 'phongdaotao'
-  );
-  const [altPassword, setAltPassword] = useState('');
+  const [pendingLockMoc, setPendingLockMoc] = useState<{
+    maDot: string;
+    maMoc: string;
+    tenMoc: string;
+  } | null>(null);
 
   // Step-Up Auth Modal
   const [stepUpRequest, setStepUpRequest] = useState<{
@@ -145,12 +151,14 @@ export function YeuCauVaKhoaMocPanel({
     return db.YEUCAU_THAYDOI.filter((yc) => {
       if (statusFilter !== 'ALL' && yc.TrangThai !== statusFilter) return false;
       if (q) {
-        const hay = `${yc.MaYC} ${yc.MaHS} ${yc.NoiDung} ${yc.NguoiGui} ${yc.NguoiDuyet ?? ''}`.toLowerCase();
+        const proposerName = getNguoiDungHoTen(db.NGUOIDUNG, yc.NguoiDeXuat);
+        const approverName = yc.NguoiDuyet ? getNguoiDungHoTen(db.NGUOIDUNG, yc.NguoiDuyet) : '';
+        const hay = `${yc.MaYC} ${yc.TenBang} ${yc.MaBanGhi} ${yc.LyDo} ${yc.CanCu} ${proposerName} ${approverName}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [db.YEUCAU_THAYDOI, searchQuery, statusFilter]);
+  }, [db.YEUCAU_THAYDOI, db.NGUOIDUNG, searchQuery, statusFilter]);
 
   const mins = Math.floor(sessionRemainingSeconds / 60);
   const secs = sessionRemainingSeconds % 60;
@@ -183,8 +191,8 @@ export function YeuCauVaKhoaMocPanel({
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Tìm mã YC, mã HS, người đề xuất..."
-            className={`${UI.input} w-60`}
+            placeholder="Tìm mã YC, bảng, bản ghi, lý do..."
+            className={`${UI.input} w-64`}
           />
           <select
             aria-label="Lọc trạng thái yêu cầu"
@@ -222,8 +230,8 @@ export function YeuCauVaKhoaMocPanel({
               <thead>
                 <tr className={UI.tableHeadRow}>
                   <th className="py-2.5 px-3 whitespace-nowrap">Mã YC</th>
-                  <th className="py-2.5 px-3 whitespace-nowrap">Mã HS</th>
-                  <th className="py-2.5 px-3">Nội dung</th>
+                  <th className="py-2.5 px-3 whitespace-nowrap">Bảng / Bản ghi</th>
+                  <th className="py-2.5 px-3">Thay đổi &amp; Lý do</th>
                   <th className="py-2.5 px-3 whitespace-nowrap">Người đề xuất</th>
                   <th className="py-2.5 px-3 whitespace-nowrap">Người duyệt</th>
                   <th className="py-2.5 px-3 whitespace-nowrap">Trạng thái</th>
@@ -235,143 +243,91 @@ export function YeuCauVaKhoaMocPanel({
                   <EmptyTableRow colSpan={7} />
                 ) : (
                   filteredRequests.map((yc) => {
-                    const isSelfProposal =
-                      (yc.NguoiGuiMaND && yc.NguoiGuiMaND === currentUser.MaND) ||
-                      yc.NguoiGui.trim().toLowerCase() === currentUser.HoTen.trim().toLowerCase();
+                    const isSelfProposal = yc.NguoiDeXuat === currentUser.MaND;
+                    const proposerName = getNguoiDungHoTen(db.NGUOIDUNG, yc.NguoiDeXuat);
+                    const approverName = yc.NguoiDuyet
+                      ? getNguoiDungHoTen(db.NGUOIDUNG, yc.NguoiDuyet)
+                      : null;
                     const st = STATUS_LABEL[yc.TrangThai] ?? {
                       label: yc.TrangThai,
                       cls: 'bg-[#F3F4F6] text-[#374151]',
                     };
                     return (
-                      <React.Fragment key={yc.MaYC}>
-                        <tr className={UI.tableRow}>
-                          <td className="py-2 px-3 font-mono font-medium text-[#1F3D2B] whitespace-nowrap">
-                            {yc.MaYC}
-                          </td>
-                          <td className="py-2 px-3 font-mono text-[#374151] whitespace-nowrap">
-                            {yc.MaHS}
-                          </td>
-                          <td className="py-2 px-3 text-[#1F2937] max-w-sm">
-                            <div className="truncate" title={yc.NoiDung}>
-                              {yc.NoiDung}
-                            </div>
-                            <div className="text-[11px] font-mono text-[#4B5563]">{yc.LoaiYeuCau}</div>
-                          </td>
-                          <td className="py-2 px-3 whitespace-nowrap">
-                            <div className="font-medium text-[#1F2937]">{yc.NguoiGui}</div>
-                            <div className="text-[11px] font-mono text-[#4B5563]">
-                              {formatDateVN(yc.NgayGui)}
-                            </div>
-                          </td>
-                          <td className="py-2 px-3 whitespace-nowrap">
-                            {yc.NguoiDuyet ? (
-                              <>
-                                <div className="font-medium text-[#1F2937]">{yc.NguoiDuyet}</div>
-                                <div className="text-[11px] font-mono text-[#4B5563]">
-                                  {formatDateVN(yc.NgayDuyet)}
-                                </div>
-                              </>
-                            ) : (
-                              <span className="text-[#6B7280]">—</span>
+                      <tr key={yc.MaYC} className={UI.tableRow}>
+                        <td className="py-2 px-3 font-mono font-medium text-[#1F3D2B] whitespace-nowrap">
+                          {yc.MaYC}
+                        </td>
+                        <td className="py-2 px-3 font-mono text-[#374151] whitespace-nowrap">
+                          <div>{yc.TenBang}</div>
+                          <div className="text-[11px] text-[#4B5563]">{yc.MaBanGhi}</div>
+                        </td>
+                        <td className="py-2 px-3 text-[#1F2937] max-w-sm">
+                          <div className="truncate" title={yc.LyDo}>
+                            {yc.LyDo}
+                          </div>
+                          <div className="text-[11px] font-mono text-[#4B5563] truncate">
+                            {yc.GiaTriCu} → {yc.GiaTriMoi} · {yc.CanCu}
+                          </div>
+                        </td>
+                        <td className="py-2 px-3 whitespace-nowrap">
+                          <div className="font-medium text-[#1F2937]">
+                            {proposerName}
+                            {isSelfProposal && (
+                              <span className="ml-1.5 text-[11px] font-mono text-[#92400E]">
+                                (Bạn)
+                              </span>
                             )}
-                          </td>
-                          <td className="py-2 px-3 whitespace-nowrap">
-                            <span
-                              className={`inline-flex px-2 py-0.5 rounded-[4px] text-[12px] font-semibold ${st.cls}`}
-                            >
-                              {st.label}
-                            </span>
-                          </td>
-                          <td className="py-2 px-3 text-right whitespace-nowrap">
-                            {yc.TrangThai === 'CHO_DUYET' ? (
-                              <div className="inline-flex items-center gap-1.5">
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setPendingDecision({ maYC: yc.MaYC, decision: 'DA_DUYET' })
-                                  }
-                                  className="h-7 px-2.5 text-[12px] font-medium bg-[#1F3D2B] hover:bg-[#173021] text-white rounded-[4px] cursor-pointer"
-                                >
-                                  Duyệt
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setPendingDecision({ maYC: yc.MaYC, decision: 'TU_CHOI' })
-                                  }
-                                  className="h-7 px-2.5 text-[12px] font-medium bg-white text-[#B91C1C] border border-[#FCA5A5] hover:bg-[#FEF2F2] rounded-[4px] cursor-pointer"
-                                >
-                                  Từ chối
-                                </button>
-                                {isSelfProposal && (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setAltTargetMaYC((cur) => (cur === yc.MaYC ? null : yc.MaYC))
-                                    }
-                                    className="h-7 px-2 text-[12px] font-medium text-[#1F3D2B] bg-white border border-[#D1D5DB] hover:bg-[#F9FAFB] rounded-[4px] cursor-pointer"
-                                  >
-                                    TK khác
-                                  </button>
-                                )}
+                          </div>
+                          <div className="text-[11px] font-mono text-[#4B5563]">
+                            {formatDateVN(yc.NgayDeXuat)}
+                          </div>
+                        </td>
+                        <td className="py-2 px-3 whitespace-nowrap">
+                          {approverName ? (
+                            <>
+                              <div className="font-medium text-[#1F2937]">{approverName}</div>
+                              <div className="text-[11px] font-mono text-[#4B5563]">
+                                {formatDateVN(yc.NgayDuyet)}
                               </div>
-                            ) : (
-                              <span className="text-[12px] text-[#6B7280]">—</span>
-                            )}
-                          </td>
-                        </tr>
-                        {altTargetMaYC === yc.MaYC && yc.TrangThai === 'CHO_DUYET' && (
-                          <tr className="bg-[#F9FAFB] border-b border-[#E5E7EB]">
-                            <td colSpan={7} className="px-4 py-2.5">
-                              <form
-                                onSubmit={async (e) => {
-                                  e.preventDefault();
-                                  setErrorMsg(null);
-                                  const res = await onResolveYeuCau(yc.MaYC, 'DA_DUYET', {
-                                    username: altUsername,
-                                    password: altPassword,
-                                  });
-                                  if (!res.ok) {
-                                    setErrorMsg(res.error);
-                                  } else {
-                                    setInfoMsg(`Đã duyệt ${yc.MaYC} bằng tài khoản ${altUsername}.`);
-                                    setAltTargetMaYC(null);
-                                    setAltPassword('');
-                                  }
-                                }}
-                                className="flex flex-wrap items-center gap-2 text-[13px]"
+                            </>
+                          ) : (
+                            <span className="text-[#6B7280]">—</span>
+                          )}
+                        </td>
+                        <td className="py-2 px-3 whitespace-nowrap">
+                          <span
+                            className={`inline-flex px-2 py-0.5 rounded-[4px] text-[12px] font-semibold ${st.cls}`}
+                          >
+                            {st.label}
+                          </span>
+                        </td>
+                        <td className="py-2 px-3 text-right whitespace-nowrap">
+                          {yc.TrangThai === 'CHO_DUYET' ? (
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPendingDecision({ maYC: yc.MaYC, decision: 'DA_DUYET' })
+                                }
+                                className="h-7 px-2.5 text-[12px] font-medium bg-[#1F3D2B] hover:bg-[#173021] text-white rounded-[4px] cursor-pointer"
                               >
-                                <span className="font-medium text-[#1F3D2B]">
-                                  Duyệt độc lập ({yc.MaYC}):
-                                </span>
-                                <select
-                                  aria-label="Chọn cán bộ phê duyệt độc lập"
-                                  value={altUsername}
-                                  onChange={(e) => setAltUsername(e.target.value)}
-                                  className={UI.select}
-                                >
-                                  {db.NGUOIDUNG.filter((u) => u.MaND !== currentUser.MaND).map((u) => (
-                                    <option key={u.MaND} value={u.TenDangNhap}>
-                                      {u.TenDangNhap} — {u.HoTen}
-                                    </option>
-                                  ))}
-                                </select>
-                                <input
-                                  type="password"
-                                  required
-                                  value={altPassword}
-                                  onChange={(e) => setAltPassword(e.target.value)}
-                                  placeholder="Mật khẩu xác nhận"
-                                  className={`${UI.input} w-44`}
-                                />
-                                <button type="submit" className={UI.btnPrimary}>
-                                  Xác nhận
-                                </button>
-                              </form>
-                            </td>
-                          </tr>
-                        )}
-                      </React.Fragment>
+                                Duyệt
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPendingDecision({ maYC: yc.MaYC, decision: 'TU_CHOI' })
+                                }
+                                className="h-7 px-2.5 text-[12px] font-medium bg-white text-[#B91C1C] border border-[#FCA5A5] hover:bg-[#FEF2F2] rounded-[4px] cursor-pointer"
+                              >
+                                Từ chối
+                              </button>
+                            </div>
+                          ) : (
+                            <span className="text-[12px] text-[#6B7280]">—</span>
+                          )}
+                        </td>
+                      </tr>
                     );
                   })
                 )}
@@ -404,28 +360,35 @@ export function YeuCauVaKhoaMocPanel({
           <table className="w-full text-[13px] border-collapse">
             <thead>
               <tr className={UI.tableHeadRow}>
-                <th className="py-2.5 px-3 whitespace-nowrap">Mã mốc</th>
+                <th className="py-2.5 px-3 whitespace-nowrap">Đợt / Mã mốc</th>
                 <th className="py-2.5 px-3">Tên mốc</th>
-                <th className="py-2.5 px-3 text-right whitespace-nowrap">Từ ngày</th>
-                <th className="py-2.5 px-3 text-right whitespace-nowrap">Đến ngày</th>
+                <th className="py-2.5 px-3 text-right whitespace-nowrap">Ngày kế hoạch</th>
+                <th className="py-2.5 px-3 text-right whitespace-nowrap">SL kế hoạch</th>
+                <th className="py-2.5 px-3 whitespace-nowrap">Bộ phận phụ trách</th>
                 <th className="py-2.5 px-3 whitespace-nowrap">Trạng thái</th>
                 <th className="py-2.5 px-3 text-right whitespace-nowrap">Thao tác</th>
               </tr>
             </thead>
             <tbody>
               {db.KEHOACH_MOC.map((moc) => {
-                const locked = Boolean(moc.DaKhoa);
+                const lockRec = lockedMilestones.find(
+                  (l) => l.maDot === moc.MaDot && l.maMoc === moc.MaMoc
+                );
+                const locked = Boolean(lockRec);
                 return (
-                  <tr key={moc.MaMoc} className={UI.tableRow}>
+                  <tr key={`${moc.MaDot}-${moc.MaMoc}`} className={UI.tableRow}>
                     <td className="py-2 px-3 font-mono font-medium text-[#1F3D2B] whitespace-nowrap">
-                      {moc.MaMoc}
+                      {moc.MaDot} · {moc.MaMoc}
                     </td>
                     <td className="py-2 px-3 font-medium text-[#1F2937]">{moc.TenMoc}</td>
                     <td className={`py-2 px-3 text-[#4B5563] whitespace-nowrap ${UI.numCell}`}>
-                      {formatDateVN(moc.TuNgay)}
+                      {formatDateVN(moc.NgayKeHoach)}
                     </td>
                     <td className={`py-2 px-3 text-[#4B5563] whitespace-nowrap ${UI.numCell}`}>
-                      {formatDateVN(moc.DenNgay)}
+                      {moc.SoLuongKeHoach}
+                    </td>
+                    <td className="py-2 px-3 text-[#374151] whitespace-nowrap">
+                      {moc.BoPhanPhuTrach}
                     </td>
                     <td className="py-2 px-3 whitespace-nowrap">
                       <span
@@ -443,9 +406,9 @@ export function YeuCauVaKhoaMocPanel({
                           onClick={() =>
                             setStepUpRequest({
                               actionType: 'MO_KHOA_HO_SO',
-                              summary: `Mở khóa mốc dữ liệu ${moc.MaMoc} (${moc.TenMoc})`,
-                              onDone: async (verification) => {
-                                await onToggleMilestoneLock(moc.MaMoc, false, verification);
+                              summary: `Mở khóa mốc dữ liệu ${moc.MaDot}/${moc.MaMoc} (${moc.TenMoc})`,
+                              onDone: async () => {
+                                await onToggleMilestoneLock(moc.MaDot, moc.MaMoc, false);
                               },
                             })
                           }
@@ -458,7 +421,11 @@ export function YeuCauVaKhoaMocPanel({
                         <button
                           type="button"
                           onClick={() =>
-                            setPendingLockMoc({ maMoc: moc.MaMoc, tenMoc: moc.TenMoc })
+                            setPendingLockMoc({
+                              maDot: moc.MaDot,
+                              maMoc: moc.MaMoc,
+                              tenMoc: moc.TenMoc,
+                            })
                           }
                           className={UI.btnPrimary}
                         >
@@ -563,7 +530,7 @@ export function YeuCauVaKhoaMocPanel({
       {/* RightDrawer: Tạo yêu cầu thay đổi */}
       <RightDrawer
         open={drawerOpen}
-        title="Tạo yêu cầu thay đổi"
+        title="Tạo yêu cầu thay đổi (YEUCAU_THAYDOI)"
         onClose={() => setDrawerOpen(false)}
         footer={
           <div className="flex items-center justify-end gap-2">
@@ -578,21 +545,24 @@ export function YeuCauVaKhoaMocPanel({
               type="button"
               disabled={!isFormValid || accountExpiry.expired}
               onClick={async () => {
-                setTouched({ maHS: true, noiDung: true });
+                setTouched({ maBanGhi: true, lyDo: true, canCu: true });
                 if (!isFormValid) return;
                 setErrorMsg(null);
                 const res = await onCreateYeuCau({
-                  MaHS: maHSInput.trim(),
-                  LoaiYeuCau: loaiYeuCau,
-                  NoiDung: noiDung.trim(),
+                  TenBang: tenBangInput,
+                  MaBanGhi: maBanGhiInput.trim(),
+                  GiaTriCu: giaTriCuInput.trim() || '—',
+                  GiaTriMoi: giaTriMoiInput.trim() || '—',
+                  LyDo: lyDoInput.trim(),
+                  CanCu: canCuInput.trim(),
                 });
                 if (res.ok) {
-                  setNoiDung('');
+                  setLyDoInput('');
                   setTouched({});
                   setDrawerOpen(false);
-                  setInfoMsg(`Đã tạo yêu cầu ${res.maYC}.`);
+                  setInfoMsg(`Đã tạo yêu cầu thay đổi cho ${tenBangInput} (${maBanGhiInput.trim()}).`);
                 } else {
-                  setErrorMsg(res.error);
+                  setErrorMsg(res.error ?? 'Không thể tạo yêu cầu thay đổi.');
                 }
               }}
               className={UI.btnPrimary}
@@ -602,59 +572,101 @@ export function YeuCauVaKhoaMocPanel({
           </div>
         }
       >
-        <div className="space-y-4">
+        <div className="space-y-3.5">
           <div>
-            <label htmlFor="yc-mahs" className="block text-[13px] font-medium text-[#374151] mb-1">
-              Mã hồ sơ *
-            </label>
-            <input
-              id="yc-mahs"
-              type="text"
-              value={maHSInput}
-              onChange={(e) => setMaHSInput(e.target.value)}
-              onBlur={() => setTouched((p) => ({ ...p, maHS: true }))}
-              placeholder="HS26-0001"
-              className={`${touched.maHS && formErrors.maHS ? UI.inputError : UI.input} w-full font-mono`}
-            />
-            <FieldError message={touched.maHS ? formErrors.maHS : null} />
-          </div>
-
-          <div>
-            <label htmlFor="yc-loai" className="block text-[13px] font-medium text-[#374151] mb-1">
-              Loại yêu cầu *
+            <label htmlFor="yc-bang" className="block text-[13px] font-medium text-[#374151] mb-1">
+              Tên bảng (TenBang) *
             </label>
             <select
-              id="yc-loai"
-              value={loaiYeuCau}
-              onChange={(e) => setLoaiYeuCau(e.target.value as LoaiYeuCauThayDoi)}
-              className={`${UI.select} w-full`}
+              id="yc-bang"
+              value={tenBangInput}
+              onChange={(e) => setTenBangInput(e.target.value)}
+              className={`${UI.select} w-full font-mono`}
             >
-              {LOAI_YEU_CAU_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
+              {TEN_BANG_OPTIONS.map((tb) => (
+                <option key={tb} value={tb}>
+                  {tb}
                 </option>
               ))}
             </select>
           </div>
 
           <div>
-            <label htmlFor="yc-noidung" className="block text-[13px] font-medium text-[#374151] mb-1">
-              Nội dung đề xuất *
+            <label htmlFor="yc-mabg" className="block text-[13px] font-medium text-[#374151] mb-1">
+              Mã bản ghi (MaBanGhi) *
+            </label>
+            <input
+              id="yc-mabg"
+              type="text"
+              value={maBanGhiInput}
+              onChange={(e) => setMaBanGhiInput(e.target.value)}
+              onBlur={() => setTouched((p) => ({ ...p, maBanGhi: true }))}
+              placeholder="HS26-0001"
+              className={`${touched.maBanGhi && formErrors.maBanGhi ? UI.inputError : UI.input} w-full font-mono`}
+            />
+            <FieldError message={touched.maBanGhi ? formErrors.maBanGhi : null} />
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label htmlFor="yc-cu" className="block text-[13px] font-medium text-[#374151] mb-1">
+                Giá trị cũ
+              </label>
+              <input
+                id="yc-cu"
+                type="text"
+                value={giaTriCuInput}
+                onChange={(e) => setGiaTriCuInput(e.target.value)}
+                className={`${UI.input} w-full font-mono`}
+              />
+            </div>
+            <div>
+              <label htmlFor="yc-moi" className="block text-[13px] font-medium text-[#374151] mb-1">
+                Giá trị mới
+              </label>
+              <input
+                id="yc-moi"
+                type="text"
+                value={giaTriMoiInput}
+                onChange={(e) => setGiaTriMoiInput(e.target.value)}
+                className={`${UI.input} w-full font-mono`}
+              />
+            </div>
+          </div>
+
+          <div>
+            <label htmlFor="yc-cancu" className="block text-[13px] font-medium text-[#374151] mb-1">
+              Căn cứ văn bản *
+            </label>
+            <input
+              id="yc-cancu"
+              type="text"
+              value={canCuInput}
+              onChange={(e) => setCanCuInput(e.target.value)}
+              onBlur={() => setTouched((p) => ({ ...p, canCu: true }))}
+              className={`${touched.canCu && formErrors.canCu ? UI.inputError : UI.input} w-full`}
+            />
+            <FieldError message={touched.canCu ? formErrors.canCu : null} />
+          </div>
+
+          <div>
+            <label htmlFor="yc-lydo" className="block text-[13px] font-medium text-[#374151] mb-1">
+              Lý do đề xuất *
             </label>
             <textarea
-              id="yc-noidung"
-              rows={4}
-              value={noiDung}
-              onChange={(e) => setNoiDung(e.target.value)}
-              onBlur={() => setTouched((p) => ({ ...p, noiDung: true }))}
-              placeholder="Nhập lý do và nội dung cần điều chỉnh..."
+              id="yc-lydo"
+              rows={3}
+              value={lyDoInput}
+              onChange={(e) => setLyDoInput(e.target.value)}
+              onBlur={() => setTouched((p) => ({ ...p, lyDo: true }))}
+              placeholder="Nhập lý do cần điều chỉnh dữ liệu..."
               className={`w-full px-3 py-2 text-[14px] bg-white rounded-[6px] border text-[#1F2937] focus:outline-none ${
-                touched.noiDung && formErrors.noiDung
+                touched.lyDo && formErrors.lyDo
                   ? 'border-[#DC2626] focus:border-[#DC2626]'
                   : 'border-[#D1D5DB] focus:border-[#1F3D2B]'
               }`}
             />
-            <FieldError message={touched.noiDung ? formErrors.noiDung : null} />
+            <FieldError message={touched.lyDo ? formErrors.lyDo : null} />
           </div>
         </div>
       </RightDrawer>
@@ -679,7 +691,7 @@ export function YeuCauVaKhoaMocPanel({
           setInfoMsg(null);
           const res = await onResolveYeuCau(target.maYC, target.decision);
           if (!res.ok) {
-            setErrorMsg(res.error);
+            setErrorMsg(res.error ?? 'Thao tác phê duyệt bị từ chối.');
           } else {
             setInfoMsg(
               target.decision === 'DA_DUYET'
@@ -702,7 +714,7 @@ export function YeuCauVaKhoaMocPanel({
           if (!pendingLockMoc) return;
           const m = pendingLockMoc;
           setPendingLockMoc(null);
-          void onToggleMilestoneLock(m.maMoc, true);
+          void onToggleMilestoneLock(m.maDot, m.maMoc, true);
         }}
       />
 

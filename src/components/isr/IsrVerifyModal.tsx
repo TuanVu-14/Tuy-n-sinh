@@ -11,8 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import {
-  LABELS_ISR_KET_QUA_XM,
-  LABELS_ISR_LOAI_XM,
+  LABELS_KET_LUAN_TS,
   LABELS_TRANGTHAI_HOSO,
   type DatabaseState,
   type NGUOIDUNG,
@@ -21,12 +20,13 @@ import { getThamSoNumber } from '../../utils/admissionLogic';
 import {
   DEFAULT_ISR_FACE_THRESHOLD,
   ISR_DISCLAIMER_TEXT,
-  type RunIsrVerificationError,
-  type RunIsrVerificationOptions,
-  type RunIsrVerificationResult,
+  type RunIsrReconError,
+  type RunIsrReconOptions,
+  type RunIsrReconResult,
   canActorVerifyApplication,
-  getApplicationVerificationSummary,
+  getApplicationReconSummary,
 } from '../../utils/isrEngine';
+import { getCandidateVung } from '../../utils/schemaHelpers';
 
 export interface IsrVerifyModalProps {
   isOpen: boolean;
@@ -36,8 +36,8 @@ export interface IsrVerifyModalProps {
   onClose: () => void;
   onVerifyIsrApplication: (
     maHS: string,
-    options?: RunIsrVerificationOptions
-  ) => Promise<RunIsrVerificationResult | RunIsrVerificationError>;
+    options?: RunIsrReconOptions
+  ) => Promise<RunIsrReconResult | RunIsrReconError>;
 }
 
 export function IsrVerifyModal({
@@ -53,7 +53,7 @@ export function IsrVerifyModal({
   const [note, setNote] = useState('');
   const [isRunning, setIsRunning] = useState(false);
   const [lastOutcome, setLastOutcome] = useState<
-    RunIsrVerificationResult | RunIsrVerificationError | null
+    RunIsrReconResult | RunIsrReconError | null
   >(null);
 
   const hoso = useMemo(
@@ -80,12 +80,14 @@ export function IsrVerifyModal({
     () => (hoso ? canActorVerifyApplication(hoso, currentUser) : { ok: true as const }),
     [hoso, currentUser]
   );
-  const existingSummary = useMemo(
-    () => (maHS ? getApplicationVerificationSummary(db.ISR_XACMINH, maHS) : null),
-    [db.ISR_XACMINH, maHS]
+  const reconSummary = useMemo(
+    () => (maHS ? getApplicationReconSummary(db, maHS) : null),
+    [db, maHS]
   );
 
   if (!isOpen || !maHS || !hoso || !tsCb) return null;
+
+  const vung = getCandidateVung(db.TINH, tsCb.MaTinh);
 
   const handleRun = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -97,7 +99,6 @@ export function IsrVerifyModal({
         cccdInput: cccdInput.trim() || undefined,
         simulatedFaceScore:
           parsedFace !== null && Number.isFinite(parsedFace) ? parsedFace : null,
-        note: note.trim() || undefined,
       });
       setLastOutcome(res);
     } finally {
@@ -107,26 +108,24 @@ export function IsrVerifyModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-[1px]"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#111827]/50 p-4"
       role="dialog"
       aria-modal="true"
       aria-label={`Xác minh hồ sơ ${maHS}`}
     >
-      <div className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-lg border border-slate-300 bg-white shadow-2xl">
+      <div className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-[6px] border border-[#D1D5DB] bg-white shadow-lg">
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-slate-200 bg-[#1B3B2B] px-5 py-3.5 text-white">
+        <div className="flex items-center justify-between border-b border-[#1F3D2B] bg-[#1F3D2B] px-5 py-3.5 text-white">
           <div className="flex items-center gap-2.5">
-            <ShieldCheck className="h-5 w-5 text-emerald-300" />
-            <div>
-              <h3 className="text-sm font-semibold tracking-wide">
-                CN5.6 · Xác minh hồ sơ: {hoso.MaHS}
-              </h3>
-            </div>
+            <ShieldCheck className="h-5 w-5 text-[#A7F3D0]" />
+            <h3 className="text-[14px] font-semibold">
+              CN5.6 · Xác minh trinh sát hồ sơ: {hoso.MaHS}
+            </h3>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="rounded p-1 text-emerald-100 hover:bg-white/10 hover:text-white"
+            className="rounded-[4px] p-1 text-[#D1FAE5] hover:bg-white/10 hover:text-white cursor-pointer"
             aria-label="Đóng hộp thoại xác minh"
           >
             <X className="h-5 w-5" />
@@ -135,46 +134,46 @@ export function IsrVerifyModal({
 
         <div className="flex-1 space-y-4 overflow-y-auto p-5">
           {/* Mandatory disclaimer */}
-          <div className="flex items-start gap-2.5 rounded-md border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950">
-            <Info className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+          <div className="flex items-start gap-2.5 rounded-[6px] border border-[#FCD34D] bg-[#FFFBEB] px-3.5 py-2.5 text-[12px] text-[#92400E]">
+            <Info className="mt-0.5 h-4 w-4 shrink-0" />
             <p className="font-semibold">{ISR_DISCLAIMER_TEXT}</p>
           </div>
 
           {/* Candidate & SoD summary */}
-          <div className="grid grid-cols-1 gap-3 rounded-md border border-slate-200 bg-slate-50 p-3.5 md:grid-cols-2">
-            <div className="space-y-1 text-xs">
-              <div className="font-semibold text-slate-900">
+          <div className="grid grid-cols-1 gap-3 rounded-[6px] border border-[#E5E7EB] bg-[#F9FAFB] p-3.5 md:grid-cols-2">
+            <div className="space-y-1 text-[12px]">
+              <div className="font-semibold text-[#111827]">
                 {tsCb.HoTen}{' '}
-                <span className="font-mono font-normal text-slate-500">({hoso.MaHS})</span>
+                <span className="font-mono font-normal text-[#6B7280]">({hoso.MaHS})</span>
               </div>
-              <div className="text-slate-600">
-                Ngày sinh: <strong className="text-slate-800">{tsCb.NgaySinh}</strong> · Giới tính:{' '}
-                <strong className="text-slate-800">{tsCb.GioiTinh === 'Nam' ? 'Nam' : 'Nữ'}</strong>{' '}
-                · CCCD che:{' '}
-                <span className="font-mono font-semibold text-slate-800">
-                  {tsBm?.CCCD_Masked ?? '---'}
+              <div className="text-[#4B5563]">
+                Ngày sinh: <strong className="text-[#111827]">{tsCb.NgaySinh}</strong> · Giới tính:{' '}
+                <strong className="text-[#111827]">{tsCb.GioiTinh === 'M' ? 'Nam' : 'Nữ'}</strong>{' '}
+                · CCCD băm:{' '}
+                <span className="font-mono font-semibold text-[#111827]">
+                  {tsBm?.SoCCCD_Bam ? `${tsBm.SoCCCD_Bam.slice(0, 12)}…` : '—'}
                 </span>
               </div>
-              <div className="text-slate-600">
+              <div className="text-[#4B5563]">
                 Tỉnh/Vùng:{' '}
-                <strong className="text-slate-800">
+                <strong className="text-[#111827]">
                   {tinh ? `${tinh.TenTinh} (${tinh.MaTinh})` : tsCb.MaTinh}
                 </strong>{' '}
-                / {tsCb.Vung === 'MienBac' ? 'Miền Bắc' : 'Miền Nam'} · Trạng thái:{' '}
-                <span className="inline-block rounded border border-slate-300 bg-white px-1.5 py-0.5 font-mono text-[11px] font-semibold text-slate-800">
+                / {vung === 'MB' ? 'Miền Bắc' : 'Miền Nam'} · Trạng thái:{' '}
+                <span className="inline-block rounded-[4px] border border-[#D1D5DB] bg-white px-1.5 py-0.5 font-mono text-[11px] font-semibold text-[#1F2937]">
                   {LABELS_TRANGTHAI_HOSO[hoso.TrangThai]}
                 </span>
               </div>
-              <div className="font-mono text-[11px] text-slate-500">
-                MaKiemTra hiện lưu: {hoso.MaKiemTra}
+              <div className="font-mono text-[11px] text-[#6B7280] break-all">
+                MaKiemTra: {hoso.MaKiemTra.slice(0, 24)}…
               </div>
             </div>
 
             <div
-              className={`rounded-md border p-3 text-xs ${
+              className={`rounded-[6px] border p-3 text-[12px] ${
                 sodCheck.ok
-                  ? 'border-emerald-200 bg-emerald-50 text-emerald-950'
-                  : 'border-red-300 bg-red-50 text-red-950'
+                  ? 'border-[#BBF7D0] bg-[#F0FDF4] text-[#14532D]'
+                  : 'border-[#FECACA] bg-[#FEF2F2] text-[#991B1B]'
               }`}
             >
               <div className="mb-1 flex items-center gap-1.5 font-semibold">
@@ -183,22 +182,22 @@ export function IsrVerifyModal({
               </div>
               <div className="space-y-0.5 text-[11px]">
                 <div>
-                  Người lập hồ sơ (<code>NguoiLap</code>):{' '}
+                  Người lập hồ sơ (<code>HOSO.NguoiTao</code>):{' '}
                   <strong className="font-mono">{hoso.NguoiTao}</strong>
                 </div>
                 <div>
-                  Người xác minh (<code>NguoiXacMinh</code>):{' '}
+                  Người thực hiện (<code>NHIEMVU_TS.NguoiThucHien</code>):{' '}
                   <strong className="font-mono">
                     {currentUser.MaND} ({currentUser.HoTen})
                   </strong>
                 </div>
                 {!sodCheck.ok ? (
-                  <p className="mt-1 font-semibold text-red-700">
+                  <p className="mt-1 font-semibold text-[#B91C1C]">
                     Cảnh báo SoD: Tài khoản đang đăng nhập trùng Người lập — hệ thống sẽ từ chối tự xác minh!
                   </p>
                 ) : (
-                  <p className="mt-1 text-emerald-800">
-                    Hợp lệ: Người lập và người xác minh là 2 cán bộ khác nhau.
+                  <p className="mt-1 text-[#166534]">
+                    Hợp lệ: Người lập, người giao nhiệm vụ và người xác minh tách biệt.
                   </p>
                 )}
               </div>
@@ -206,11 +205,11 @@ export function IsrVerifyModal({
           </div>
 
           {/* Input form */}
-          <form onSubmit={handleRun} className="space-y-3 rounded-md border border-slate-200 p-4">
+          <form onSubmit={handleRun} className="space-y-3 rounded-[6px] border border-[#E5E7EB] p-4">
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
               <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-700">
-                  Số CCCD đối chiếu từ hồ sơ giấy (12 số — bỏ trống để kiểm tự động theo CCCD che)
+                <label className="mb-1 block text-[12px] font-semibold text-[#374151]">
+                  Số CCCD đối chiếu từ hồ sơ giấy (12 số — bỏ trống để giải mã tự động)
                 </label>
                 <input
                   type="text"
@@ -218,14 +217,14 @@ export function IsrVerifyModal({
                   onChange={(e) => setCccdInput(e.target.value)}
                   placeholder="VD: 001208014521 (tùy chọn)"
                   maxLength={12}
-                  className="w-full rounded border border-slate-300 px-3 py-1.5 font-mono text-xs focus:border-[#1B3B2B] focus:outline-none"
+                  className="w-full rounded-[6px] border border-[#D1D5DB] px-3 py-1.5 font-mono text-[12px] focus:border-[#1F3D2B] focus:outline-none"
                 />
               </div>
 
               <div>
-                <label className="mb-1 flex items-center gap-1.5 text-xs font-semibold text-slate-700">
-                  <Fingerprint className="h-3.5 w-3.5 text-indigo-700" />
-                  Đối chiếu khuôn mặt <span className="rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-bold text-indigo-900">MÔ PHỎNG</span> (0–100, không lưu ảnh)
+                <label className="mb-1 flex items-center gap-1.5 text-[12px] font-semibold text-[#374151]">
+                  <Fingerprint className="h-3.5 w-3.5 text-[#1F3D2B]" />
+                  Đối chiếu khuôn mặt (MÔ PHỎNG 0–100, không lưu ảnh)
                 </label>
                 <div className="flex items-center gap-2">
                   <input
@@ -235,23 +234,22 @@ export function IsrVerifyModal({
                     step={1}
                     value={faceScoreRaw}
                     onChange={(e) => setFaceScoreRaw(e.target.value)}
-                    placeholder={`Ngưỡng THAMSO: ${faceThreshold}`}
-                    className="w-28 rounded border border-slate-300 px-2.5 py-1.5 font-mono text-xs focus:border-[#1B3B2B] focus:outline-none"
+                    className="w-24 rounded-[6px] border border-[#D1D5DB] px-2.5 py-1.5 font-mono text-[12px] focus:border-[#1F3D2B] focus:outline-none"
                   />
-                  <span className="text-[11px] text-slate-500">
-                    Ngưỡng <code>ISR_NGUONG_KHUON_MAT</code> = <strong>{faceThreshold}</strong>
+                  <span className="text-[11px] text-[#6B7280]">
+                    Ngưỡng: <strong>{faceThreshold}</strong>
                   </span>
                   <button
                     type="button"
                     onClick={() => setFaceScoreRaw('92')}
-                    className="rounded border border-emerald-300 bg-emerald-50 px-2 py-1 text-[11px] font-medium text-emerald-800 hover:bg-emerald-100"
+                    className="rounded-[4px] border border-[#BBF7D0] bg-[#F0FDF4] px-2 py-1 text-[11px] font-medium text-[#166534] hover:bg-[#DCFCE7] cursor-pointer"
                   >
                     92 (Đạt)
                   </button>
                   <button
                     type="button"
                     onClick={() => setFaceScoreRaw('64')}
-                    className="rounded border border-red-300 bg-red-50 px-2 py-1 text-[11px] font-medium text-red-800 hover:bg-red-100"
+                    className="rounded-[4px] border border-[#FECACA] bg-[#FEF2F2] px-2 py-1 text-[11px] font-medium text-[#991B1B] hover:bg-[#FEE2E2] cursor-pointer"
                   >
                     64 (Thấp)
                   </button>
@@ -260,26 +258,26 @@ export function IsrVerifyModal({
             </div>
 
             <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-700">
-                Ghi chú kiểm tra của cán bộ (văn bản thuần)
+              <label className="mb-1 block text-[12px] font-semibold text-[#374151]">
+                Ghi chú kiểm tra của cán bộ (mã hóa AES-256-GCM vào KETQUA_TS.ChiTiet_MaHoa)
               </label>
               <input
                 type="text"
                 value={note}
                 onChange={(e) => setNote(e.target.value)}
                 placeholder="Ghi nhận biên bản đối chiếu trực tiếp (tùy chọn)..."
-                className="w-full rounded border border-slate-300 px-3 py-1.5 text-xs focus:border-[#1B3B2B] focus:outline-none"
+                className="w-full rounded-[6px] border border-[#D1D5DB] px-3 py-1.5 text-[12px] focus:border-[#1F3D2B] focus:outline-none"
               />
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-              <span className="text-[11px] text-slate-500">
-                6 tiêu chí: (1) CCCD–Giới tính–Năm sinh · (2) Gần-trùng · (3) Trùng sức khỏe · (4) Tỉnh–Vùng · (5) QR/MaKiemTra · (6) Khuôn mặt MÔ PHỎNG
+              <span className="text-[11px] text-[#6B7280]">
+                6 tiêu chí: CCCD · I04 Gần-trùng · I02 HOSO_TEP · I05 DIEMHOCBA · I06 SHA-256 · Khuôn mặt mô phỏng
               </span>
               <button
                 type="submit"
                 disabled={isRunning}
-                className="inline-flex items-center gap-1.5 rounded bg-[#1B3B2B] px-4 py-2 text-xs font-semibold text-white hover:bg-[#142d20] disabled:opacity-60"
+                className="inline-flex items-center gap-1.5 rounded-[6px] bg-[#1F3D2B] px-4 py-2 text-[12px] font-semibold text-white hover:bg-[#172E20] disabled:opacity-60 cursor-pointer"
               >
                 <ShieldCheck className="h-4 w-4" />
                 {isRunning ? 'Đang chạy 6 kiểm tra...' : 'Chạy 6 kiểm tra xác minh'}
@@ -289,8 +287,8 @@ export function IsrVerifyModal({
 
           {/* Latest run result */}
           {lastOutcome && !lastOutcome.ok && (
-            <div className="flex items-start gap-2 rounded-md border border-red-300 bg-red-50 p-3 text-xs text-red-900">
-              <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-red-700" />
+            <div className="flex items-start gap-2 rounded-[6px] border border-[#FECACA] bg-[#FEF2F2] p-3 text-[12px] text-[#991B1B]">
+              <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
               <div>
                 <div className="font-bold">Không thể thực hiện xác minh</div>
                 <p className="mt-0.5">{lastOutcome.error}</p>
@@ -299,59 +297,64 @@ export function IsrVerifyModal({
           )}
 
           {lastOutcome && lastOutcome.ok && (
-            <div className="space-y-2 rounded-md border border-slate-200 bg-white p-3.5">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2">
-                <div className="text-xs font-bold text-slate-900">
-                  Kết quả vừa xác minh ({lastOutcome.records.length} bản ghi đã lưu vào ISR_XACMINH & NHATKY)
+            <div className="space-y-2 rounded-[6px] border border-[#E5E7EB] bg-white p-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#F3F4F6] pb-2">
+                <div className="text-[12px] font-bold text-[#111827]">
+                  Đã kiểm tra 6 tiêu chí cho {hoso.MaHS} (nghi vấn: {lastOutcome.suspiciousCount}, DiemRuiRo=
+                  {lastOutcome.diemRuiRo.toFixed(2)}, DangXacMinh={hoso.DangXacMinh})
                 </div>
                 <span
-                  className={`inline-flex items-center gap-1 rounded px-2.5 py-0.5 text-xs font-bold ${
-                    lastOutcome.flaggedNghiVan
-                      ? 'border border-red-300 bg-red-50 text-red-800'
-                      : 'border border-emerald-300 bg-emerald-50 text-emerald-800'
+                  className={`inline-flex items-center gap-1 rounded-[4px] px-2.5 py-0.5 text-[12px] font-bold ${
+                    lastOutcome.ketLuan === 'XAC_NHAN'
+                      ? 'border border-[#FECACA] bg-[#FEF2F2] text-[#991B1B]'
+                      : 'border border-[#BBF7D0] bg-[#F0FDF4] text-[#166534]'
                   }`}
                 >
-                  {lastOutcome.flaggedNghiVan ? (
+                  {lastOutcome.ketLuan === 'XAC_NHAN' ? (
                     <>
                       <AlertTriangle className="h-3.5 w-3.5" />
-                      Nghi vấn (Đã gắn cờ — Giữ nguyên trạng thái {hoso.TrangThai})
+                      {LABELS_KET_LUAN_TS[lastOutcome.ketLuan]} (Giữ nguyên {hoso.TrangThai})
                     </>
                   ) : (
                     <>
                       <CheckCircle2 className="h-3.5 w-3.5" />
-                      {LABELS_ISR_KET_QUA_XM[lastOutcome.overallKetQua]}
+                      {LABELS_KET_LUAN_TS[lastOutcome.ketLuan]}
                     </>
                   )}
                 </span>
               </div>
 
-              <div className="divide-y divide-slate-100">
+              <div className="divide-y divide-[#F3F4F6]">
                 {lastOutcome.checks.map((chk) => (
                   <div
-                    key={chk.loaiXM}
-                    className="flex flex-col gap-1 py-2 text-xs sm:flex-row sm:items-start sm:justify-between"
+                    key={chk.code}
+                    className="flex flex-col gap-1 py-2 text-[12px] sm:flex-row sm:items-start sm:justify-between"
                   >
                     <div className="min-w-0 flex-1 pr-3">
-                      <div className="font-semibold text-slate-800">
-                        {LABELS_ISR_LOAI_XM[chk.loaiXM]}
+                      <div className="font-semibold text-[#1F2937]">
+                        [{chk.code}] {chk.label}
                       </div>
-                      <p className="mt-0.5 break-words text-[11px] text-slate-600">
-                        {chk.chichiet}
+                      <p className="mt-0.5 break-words text-[11px] text-[#4B5563]">
+                        {chk.detail}
                       </p>
                     </div>
                     <span
-                      className={`inline-flex shrink-0 items-center gap-1 self-start rounded px-2 py-0.5 text-[11px] font-bold ${
-                        chk.ketQua === 'NghiVan'
-                          ? 'bg-red-100 text-red-800'
-                          : chk.ketQua === 'Khop'
-                            ? 'bg-emerald-100 text-emerald-800'
-                            : 'bg-slate-100 text-slate-700'
+                      className={`inline-flex shrink-0 items-center gap-1 self-start rounded-[4px] px-2 py-0.5 text-[11px] font-bold ${
+                        chk.passed === false
+                          ? 'bg-[#FEE2E2] text-[#991B1B]'
+                          : chk.passed === true
+                            ? 'bg-[#DCFCE7] text-[#166534]'
+                            : 'bg-[#F3F4F6] text-[#4B5563]'
                       }`}
                     >
-                      {chk.ketQua === 'NghiVan' && <AlertTriangle className="h-3 w-3" />}
-                      {chk.ketQua === 'Khop' && <CheckCircle2 className="h-3 w-3" />}
-                      {chk.ketQua === 'ChuaXacMinh' && <HelpCircle className="h-3 w-3" />}
-                      {LABELS_ISR_KET_QUA_XM[chk.ketQua]}
+                      {chk.passed === false && <AlertTriangle className="h-3 w-3" />}
+                      {chk.passed === true && <CheckCircle2 className="h-3 w-3" />}
+                      {chk.passed === null && <HelpCircle className="h-3 w-3" />}
+                      {chk.passed === false
+                        ? 'Nghi vấn'
+                        : chk.passed === true
+                          ? 'Khớp'
+                          : 'Chưa KT'}
                     </span>
                   </div>
                 ))}
@@ -359,48 +362,48 @@ export function IsrVerifyModal({
             </div>
           )}
 
-          {/* Existing history for this MaHS */}
-          {existingSummary && existingSummary.hasRecords && (
+          {/* Existing recon history for this MaHS */}
+          {reconSummary && reconSummary.ketQuaList.length > 0 && (
             <div className="space-y-1.5">
-              <div className="text-xs font-semibold text-slate-700">
-                Trạng thái xác minh gần nhất của {maHS} ({existingSummary.latestTime})
+              <div className="text-[12px] font-semibold text-[#374151]">
+                Lịch sử NHIEMVU_TS &amp; KETQUA_TS của {maHS} ({reconSummary.ketQuaList.length})
               </div>
-              <div className="overflow-x-auto rounded border border-slate-200">
+              <div className="overflow-x-auto rounded-[6px] border border-[#E5E7EB]">
                 <table className="w-full border-collapse text-left text-[11px]">
-                  <thead className="bg-slate-100 text-slate-700">
+                  <thead className="bg-[#F9FAFB] text-[#374151]">
                     <tr>
-                      <th className="px-2.5 py-1.5 font-semibold">Mã XM</th>
-                      <th className="px-2.5 py-1.5 font-semibold">Tiêu chí</th>
-                      <th className="px-2.5 py-1.5 font-semibold">Kết quả</th>
-                      <th className="px-2.5 py-1.5 font-semibold">Chi tiết (Chichiet)</th>
-                      <th className="px-2.5 py-1.5 font-semibold">Lập / Xác minh</th>
+                      <th className="px-2.5 py-1.5 font-semibold">Mã KQ / NV</th>
+                      <th className="px-2.5 py-1.5 font-semibold">Ngày thực hiện</th>
+                      <th className="px-2.5 py-1.5 font-semibold">Kết luận</th>
+                      <th className="px-2.5 py-1.5 font-semibold">Phương pháp</th>
+                      <th className="px-2.5 py-1.5 font-semibold">MaBam (SHA-256)</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {existingSummary.latestRecords.map((rec) => (
-                      <tr key={rec.MaXM} className="hover:bg-slate-50">
-                        <td className="px-2.5 py-1.5 font-mono text-slate-600">{rec.MaXM}</td>
-                        <td className="px-2.5 py-1.5 font-medium text-slate-800">
-                          {LABELS_ISR_LOAI_XM[rec.LoaiXM]}
+                  <tbody className="divide-y divide-[#F3F4F6]">
+                    {reconSummary.ketQuaList.map((kq) => (
+                      <tr key={kq.MaKQ} className="hover:bg-[#F9FAFB]">
+                        <td className="px-2.5 py-1.5 font-mono text-[#1F3D2B]">
+                          {kq.MaKQ} / {kq.MaNVTS}
+                        </td>
+                        <td className="px-2.5 py-1.5 font-mono text-[#6B7280]">
+                          {kq.NgayThucHien}
                         </td>
                         <td className="px-2.5 py-1.5">
                           <span
-                            className={`rounded px-1.5 py-0.5 font-bold ${
-                              rec.KetQua === 'NghiVan'
-                                ? 'bg-red-100 text-red-800'
-                                : rec.KetQua === 'Khop'
-                                  ? 'bg-emerald-100 text-emerald-800'
-                                  : 'bg-slate-100 text-slate-700'
+                            className={`rounded-[4px] px-1.5 py-0.5 font-bold ${
+                              kq.KetLuan === 'XAC_NHAN'
+                                ? 'bg-[#FEE2E2] text-[#991B1B]'
+                                : kq.KetLuan === 'LOAI_TRU'
+                                  ? 'bg-[#DCFCE7] text-[#166534]'
+                                  : 'bg-[#F3F4F6] text-[#4B5563]'
                             }`}
                           >
-                            {LABELS_ISR_KET_QUA_XM[rec.KetQua]}
+                            {LABELS_KET_LUAN_TS[kq.KetLuan]}
                           </span>
                         </td>
-                        <td className="max-w-xs break-words px-2.5 py-1.5 text-slate-600">
-                          {rec.Chichiet}
-                        </td>
-                        <td className="px-2.5 py-1.5 font-mono text-slate-600">
-                          {rec.NguoiLap} → {rec.NguoiXacMinh}
+                        <td className="px-2.5 py-1.5 text-[#4B5563]">{kq.PhuongPhap}</td>
+                        <td className="px-2.5 py-1.5 font-mono text-[#6B7280]">
+                          {kq.MaBam.slice(0, 14)}…
                         </td>
                       </tr>
                     ))}
@@ -412,11 +415,11 @@ export function IsrVerifyModal({
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-end border-t border-slate-200 bg-slate-50 px-5 py-3">
+        <div className="flex items-center justify-end border-t border-[#E5E7EB] bg-[#F9FAFB] px-5 py-3">
           <button
             type="button"
             onClick={onClose}
-            className="rounded border border-slate-300 bg-white px-4 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+            className="rounded-[6px] border border-[#D1D5DB] bg-white px-4 py-1.5 text-[12px] font-semibold text-[#374151] hover:bg-[#F3F4F6] cursor-pointer"
           >
             Đóng
           </button>

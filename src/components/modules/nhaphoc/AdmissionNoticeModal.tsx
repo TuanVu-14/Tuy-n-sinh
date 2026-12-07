@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Check, Copy, Printer, X } from 'lucide-react';
 import QRCode from 'qrcode';
-import type { HOSO, THISINH_BM, THISINH_CB } from '../../../types/schema';
+import type { HOSO, THISINH_CB, VungTuyenSinh } from '../../../types/schema';
 import { LABELS_GIOITINH, LABELS_VUNG } from '../../../types/schema';
 import { buildAdmissionNoticeQrPayload } from '../../../utils/qrLookup';
 import { formatDateVN } from '../../ui/AdminUi';
@@ -9,7 +9,9 @@ import { formatDateVN } from '../../ui/AdminUi';
 interface AdmissionNoticeModalProps {
   hoso: HOSO;
   tsCb: THISINH_CB;
-  tsBm?: THISINH_BM;
+  cccdMasked?: string;
+  vung: VungTuyenSinh;
+  diemXetTuyen: number;
   tenNganh: string;
   tenDonVi: string;
   onClose: () => void;
@@ -18,7 +20,9 @@ interface AdmissionNoticeModalProps {
 export function AdmissionNoticeModal({
   hoso,
   tsCb,
-  tsBm,
+  cccdMasked,
+  vung,
+  diemXetTuyen,
   tenNganh,
   tenDonVi,
   onClose,
@@ -169,13 +173,13 @@ export function AdmissionNoticeModal({
               </div>
               <div>
                 Số CCCD (ẩn):{' '}
-                <strong className="font-mono">{tsBm?.CCCD_Masked ?? '************'}</strong>
+                <strong className="font-mono">{cccdMasked ?? '************'}</strong>
               </div>
               <div>
                 Đơn vị sơ tuyển: <strong>{tenDonVi}</strong>
               </div>
               <div>
-                Khu vực xét tuyển: <strong>{LABELS_VUNG[tsCb.Vung]}</strong>
+                Khu vực xét tuyển: <strong>{LABELS_VUNG[vung]}</strong>
               </div>
               <div>
                 Ngành trúng tuyển:{' '}
@@ -186,7 +190,7 @@ export function AdmissionNoticeModal({
               <div>
                 Tổ hợp &amp; Điểm xét tuyển:{' '}
                 <strong className="font-mono">
-                  {hoso.ToHop} — {hoso.DiemXetTuyen.toFixed(2)} điểm
+                  {hoso.MaToHop} — {diemXetTuyen.toFixed(2)} điểm
                 </strong>
               </div>
             </div>

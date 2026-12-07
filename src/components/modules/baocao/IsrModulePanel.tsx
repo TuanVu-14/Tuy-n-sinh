@@ -1,25 +1,14 @@
 import React, { useMemo, useState } from 'react';
-import { RefreshCw, ShieldCheck } from 'lucide-react';
-import {
-  LABELS_ISR_KET_QUA_XM,
-  LABELS_ISR_LOAI_GS,
-  LABELS_ISR_LOAI_XM,
-  LABELS_ISR_MUC_DO,
-  LABELS_ISR_TRANG_THAI_XL,
-  type DatabaseState,
-  type IsrMucDo,
-  type IsrTrangThaiXuLy,
-  type NGUOIDUNG,
+import { CheckCircle2, Eye, Play, ShieldAlert } from 'lucide-react';
+import type {
+  CANHBAO,
+  DatabaseState,
+  MucDoCanhBao,
+  NGUOIDUNG,
 } from '../../../types/schema';
+import { LABELS_MUC_DO_CANH_BAO } from '../../../types/schema';
 import type { RolePermissionSet } from '../../../utils/rbac';
-import {
-  ISR_DISCLAIMER_TEXT,
-  type RunIsrVerificationError,
-  type RunIsrVerificationOptions,
-  type RunIsrVerificationResult,
-} from '../../../utils/isrEngine';
-import { IsrVerifyModal } from '../../isr/IsrVerifyModal';
-import { AlertDot, EmptyTableRow, TabBar, UI } from '../../ui/AdminUi';
+import { AlertDot, EmptyTableRow, UI } from '../../ui/AdminUi';
 
 export interface IsrModulePanelProps {
   db: DatabaseState;
@@ -27,495 +16,220 @@ export interface IsrModulePanelProps {
   systemDate: string;
   currentUser: NGUOIDUNG;
   permissions: RolePermissionSet;
-  forcedSubTab?: 'I' | 'S' | 'R';
-  onAggregateIsrTongHop: (
-    maDot: string
-  ) => Promise<{ ok: true; count: number } | { ok: false; error: string }>;
-  onUpdateIsrQuyTac: (
-    maQT: string,
-    patch: { Nguong?: number; BatTat?: boolean }
-  ) => Promise<boolean>;
-  onScanIsrAlerts: (
-    maDot: string
-  ) => Promise<
-    | { ok: true; newCount: number; skippedDuplicates: number; scannedRulesCount: number }
-    | { ok: false; error: string }
-  >;
+  onScanIsrAlerts: (maDot: string) => Promise<{ addedCanhBao: number; addedDauHieu: number }>;
   onUpdateIsrCanhBaoStatus: (
-    maCB: string,
-    nextStatus: 'DANG_XU_LY' | 'DA_XU_LY'
+    maCB: number,
+    nextStatus: CANHBAO['TrangThaiXuLy']
   ) => Promise<boolean>;
-  onVerifyIsrApplication: (
-    maHS: string,
-    options?: RunIsrVerificationOptions
-  ) => Promise<RunIsrVerificationResult | RunIsrVerificationError>;
 }
 
-type IsrSubTab = 'I' | 'S' | 'R';
+const STATUS_LABELS: Record<CANHBAO['TrangThaiXuLy'], string> = {
+  MOI: 'Mới',
+  DA_NHAN: 'Đã tiếp nhận',
+  DA_XU_LY: 'Đã xử lý',
+};
 
-const SHOWCASE_CASES = [
-  { maHS: 'HS2026034', label: 'HS2026034 · Lệch CCCD' },
-  { maHS: 'HS2026032', label: 'HS2026032 · Gần trùng' },
-  { maHS: 'HS2026035', label: 'HS2026035 · Trùng KSK' },
-  { maHS: 'HS2026037', label: 'HS2026037 · Sai mã QR' },
-];
-
-function mucDoDot(mucDo: IsrMucDo): 'red' | 'yellow' | 'green' {
-  if (mucDo === 'KHAN_CAP' || mucDo === 'NGHIEM_TRONG') return 'red';
-  if (mucDo === 'CANH_BAO') return 'yellow';
-  return 'green';
-}
-
+/**
+ * S – Giám sát (Tab "Cảnh báo" trong Báo cáo):
+ * Hiển thị bảng CANHBAO (từ DSS1, DSS2, ATTT, chuỗi băm NHATKY),
+ * nút "Quét ngay" (khử trùng), tiếp nhận (DA_NHAN) và xử lý (DA_XU_LY) ghi NguoiXuLy, NgayXuLy, NHATKY.
+ */
 export function IsrModulePanel({
   db,
   selectedDot,
-  systemDate,
-  currentUser,
   permissions,
-  forcedSubTab,
-  onAggregateIsrTongHop,
-  onUpdateIsrQuyTac,
   onScanIsrAlerts,
   onUpdateIsrCanhBaoStatus,
-  onVerifyIsrApplication,
 }: IsrModulePanelProps) {
-  const defaultTab: IsrSubTab = permissions.canReadIsrTongHop
-    ? 'I'
-    : permissions.canManageIsrCanhBao
-      ? 'S'
-      : 'R';
-  const [internalTab, setInternalTab] = useState<IsrSubTab>(defaultTab);
-  const activeTab = forcedSubTab ?? internalTab;
+  const [severityFilter, setSeverityFilter] = useState<'ALL' | '1' | '2' | '3'>('ALL');
+  const [statusFilter, setStatusFilter] = useState<'ALL' | CANHBAO['TrangThaiXuLy']>('ALL');
+  const [scanning, setScanning] = useState(false);
 
-  const [filterDv, setFilterDv] = useState('ALL');
-  const [filterNganh, setFilterNganh] = useState('ALL');
-  const [isAggregating, setIsAggregating] = useState(false);
-
-  const [draftThresholds, setDraftThresholds] = useState<Record<string, string>>({});
-  const [isScanning, setIsScanning] = useState(false);
-  const [alertStatusFilter, setAlertStatusFilter] = useState<'ALL' | IsrTrangThaiXuLy>('ALL');
-
-  const [verifySearch, setVerifySearch] = useState('');
-  const [verifyModalMaHS, setVerifyModalMaHS] = useState<string | null>(null);
-
-  const dvMap = useMemo(() => new Map(db.DONVI_ST.map((d) => [d.MaDV, d.TenDV])), [db.DONVI_ST]);
-
-  const tongHopRows = useMemo(
-    () =>
-      db.ISR_TONGHOP.filter((r) => {
-        if (r.MaDot !== selectedDot) return false;
-        if (filterDv !== 'ALL' && r.MaDV !== filterDv) return false;
-        if (filterNganh !== 'ALL' && r.MaNganh !== filterNganh) return false;
-        return true;
-      }),
-    [db.ISR_TONGHOP, filterDv, filterNganh, selectedDot]
+  const userMap = useMemo(
+    () => new Map(db.NGUOIDUNG.map((u) => [u.MaND, u.HoTen])),
+    [db.NGUOIDUNG]
   );
 
-  const filteredAlerts = useMemo(
-    () =>
-      db.ISR_CANHBAO.filter((c) => {
-        if (alertStatusFilter !== 'ALL' && c.TrangThaiXuLy !== alertStatusFilter) return false;
-        return true;
-      }),
-    [alertStatusFilter, db.ISR_CANHBAO]
-  );
+  const stats = useMemo(() => {
+    let moi = 0;
+    let daNhan = 0;
+    let daXuLy = 0;
+    let muc3 = 0;
+    for (const c of db.CANHBAO) {
+      if (c.TrangThaiXuLy === 'MOI') moi += 1;
+      else if (c.TrangThaiXuLy === 'DA_NHAN') daNhan += 1;
+      else daXuLy += 1;
+      if (c.MucDo === 3 && c.TrangThaiXuLy !== 'DA_XU_LY') muc3 += 1;
+    }
+    return { moi, daNhan, daXuLy, muc3 };
+  }, [db.CANHBAO]);
 
-  const filteredVerifyRecords = useMemo(() => {
-    const q = verifySearch.trim().toLowerCase();
-    return db.ISR_XACMINH.filter((x) => {
-      if (!q) return true;
-      return `${x.MaHS} ${x.MaXM} ${x.LoaiXM} ${x.KetQua}`.toLowerCase().includes(q);
-    });
-  }, [db.ISR_XACMINH, verifySearch]);
+  const rows = useMemo(() => {
+    return [...db.CANHBAO]
+      .filter((c) => {
+        if (severityFilter !== 'ALL' && String(c.MucDo) !== severityFilter) return false;
+        if (statusFilter !== 'ALL' && c.TrangThaiXuLy !== statusFilter) return false;
+        return true;
+      })
+      .sort((a, b) => b.MaCB - a.MaCB);
+  }, [db.CANHBAO, severityFilter, statusFilter]);
+
+  const dotForSeverity = (m: MucDoCanhBao): 'red' | 'yellow' | 'green' =>
+    m === 3 ? 'red' : m === 2 ? 'yellow' : 'green';
 
   return (
     <div className="space-y-4">
-      {!forcedSubTab && (
-        <TabBar<IsrSubTab>
-          activeKey={activeTab}
-          onChange={setInternalTab}
-          tabs={[
-            ...(permissions.canReadIsrTongHop ? [{ key: 'I' as const, label: 'Thông tin' }] : []),
-            ...(permissions.canManageIsrCanhBao ? [{ key: 'S' as const, label: 'Giám sát' }] : []),
-            ...(permissions.canVerifyIsrHoSo ? [{ key: 'R' as const, label: 'Xác minh' }] : []),
-          ]}
-        />
-      )}
-
-      {/* Mandatory concise disclaimer */}
-      <div className="px-3.5 py-2 bg-[#F9FAFB] border border-[#E5E7EB] rounded-[6px] text-[12px] text-[#4B5563]">
-        {ISR_DISCLAIMER_TEXT}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+        <div className={`${UI.card} p-4`}>
+          <div className="text-[12px] text-[#6B7280]">Cảnh báo mới</div>
+          <div className="mt-1 text-[22px] font-bold font-mono text-[#B91C1C]">{stats.moi}</div>
+        </div>
+        <div className={`${UI.card} p-4`}>
+          <div className="text-[12px] text-[#6B7280]">Đã tiếp nhận</div>
+          <div className="mt-1 text-[22px] font-bold font-mono text-[#B45309]">
+            {stats.daNhan}
+          </div>
+        </div>
+        <div className={`${UI.card} p-4`}>
+          <div className="text-[12px] text-[#6B7280]">Đã xử lý</div>
+          <div className="mt-1 text-[22px] font-bold font-mono text-[#2F6B45]">
+            {stats.daXuLy}
+          </div>
+        </div>
+        <div className={`${UI.card} p-4`}>
+          <div className="text-[12px] text-[#6B7280]">Mức 3 chưa đóng</div>
+          <div className="mt-1 text-[22px] font-bold font-mono text-[#991B1B]">{stats.muc3}</div>
+        </div>
       </div>
 
-      {/* TAB I: THÔNG TIN */}
-      {activeTab === 'I' && (
-        <div className="space-y-4">
-          {!permissions.canReadIsrTongHop ? (
-            <div className={`${UI.card} py-8 text-center text-[14px] text-[#6B7280]`}>
-              Không có quyền truy cập
-            </div>
-          ) : (
-            <>
-              <div className={UI.filterBar}>
-                <select
-                  aria-label="Đơn vị"
-                  value={filterDv}
-                  onChange={(e) => setFilterDv(e.target.value)}
-                  className={UI.select}
-                >
-                  <option value="ALL">Tất cả đơn vị</option>
-                  {db.DONVI_ST.map((d) => (
-                    <option key={d.MaDV} value={d.MaDV}>
-                      {d.TenDV}
-                    </option>
-                  ))}
-                </select>
-                <select
-                  aria-label="Ngành"
-                  value={filterNganh}
-                  onChange={(e) => setFilterNganh(e.target.value)}
-                  className={UI.select}
-                >
-                  <option value="ALL">Tất cả ngành</option>
-                  {db.NGANH.map((n) => (
-                    <option key={n.MaNganh} value={n.MaNganh}>
-                      {n.MaNganh}
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  disabled={isAggregating}
-                  onClick={async () => {
-                    setIsAggregating(true);
-                    await onAggregateIsrTongHop(selectedDot);
-                    setIsAggregating(false);
-                  }}
-                  className={`${UI.btnPrimary} ml-auto`}
-                >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  <span>{isAggregating ? 'Đang chạy...' : 'Chạy tổng hợp'}</span>
-                </button>
-              </div>
+      <div className={UI.filterBar}>
+        <select
+          aria-label="Lọc mức độ cảnh báo"
+          value={severityFilter}
+          onChange={(e) => setSeverityFilter(e.target.value as 'ALL' | '1' | '2' | '3')}
+          className={UI.select}
+        >
+          <option value="ALL">Tất cả mức độ</option>
+          <option value="3">{LABELS_MUC_DO_CANH_BAO[3]}</option>
+          <option value="2">{LABELS_MUC_DO_CANH_BAO[2]}</option>
+          <option value="1">{LABELS_MUC_DO_CANH_BAO[1]}</option>
+        </select>
 
-              <div className={UI.tableWrap}>
-                <div className="overflow-x-auto max-h-[460px]">
-                  <table className="w-full text-[13px] border-collapse">
-                    <thead>
-                      <tr className={UI.tableHeadRow}>
-                        <th className="py-2.5 px-3">Ngày</th>
-                        <th className="py-2.5 px-3">Đơn vị</th>
-                        <th className="py-2.5 px-3">Ngành</th>
-                        <th className="py-2.5 px-3 text-right">Đã nhận</th>
-                        <th className="py-2.5 px-3 text-right">Hợp lệ</th>
-                        <th className="py-2.5 px-3 text-right">Đủ ĐK</th>
-                        <th className="py-2.5 px-3 text-right">Tỷ lệ nguồn</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {tongHopRows.length === 0 ? (
-                        <EmptyTableRow colSpan={7} />
-                      ) : (
-                        tongHopRows.slice(0, 50).map((row) => (
-                          <tr key={row.MaTH} className={UI.tableRow}>
-                            <td className="py-2 px-3 font-mono text-[12px] text-[#6B7280]">
-                              {row.NgayTH}
-                            </td>
-                            <td className="py-2 px-3">{dvMap.get(row.MaDV) ?? row.MaDV}</td>
-                            <td className="py-2 px-3 font-mono">{row.MaNganh}</td>
-                            <td className="py-2 px-3 text-right font-mono">{row.SoDaNhan}</td>
-                            <td className="py-2 px-3 text-right font-mono">{row.SoHopLe}</td>
-                            <td className="py-2 px-3 text-right font-mono">{row.SoDuDKXet}</td>
-                            <td className="py-2 px-3 text-right font-mono font-semibold">
-                              <AlertDot
-                                level={
-                                  row.TyLeNguon < 1
-                                    ? 'red'
-                                    : row.TyLeNguon < 1.5
-                                      ? 'yellow'
-                                      : 'green'
-                                }
-                                label={`${row.TyLeNguon.toFixed(2)}x`}
-                              />
-                            </td>
-                          </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            </>
+        <select
+          aria-label="Lọc trạng thái xử lý"
+          value={statusFilter}
+          onChange={(e) =>
+            setStatusFilter(e.target.value as 'ALL' | CANHBAO['TrangThaiXuLy'])
+          }
+          className={UI.select}
+        >
+          <option value="ALL">Tất cả trạng thái</option>
+          <option value="MOI">Mới</option>
+          <option value="DA_NHAN">Đã tiếp nhận</option>
+          <option value="DA_XU_LY">Đã xử lý</option>
+        </select>
+
+        <div className="ml-auto flex items-center gap-2">
+          {permissions.canManageIsrCanhBao && (
+            <button
+              type="button"
+              disabled={scanning}
+              onClick={async () => {
+                setScanning(true);
+                await onScanIsrAlerts(selectedDot);
+                setScanning(false);
+              }}
+              className={UI.btnPrimary}
+            >
+              <Play className="w-3.5 h-3.5" />
+              <span>{scanning ? 'Đang quét...' : 'Quét ngay'}</span>
+            </button>
           )}
         </div>
-      )}
+      </div>
 
-      {/* TAB S: GIÁM SÁT */}
-      {activeTab === 'S' && (
-        <div className="space-y-4">
-          {!permissions.canManageIsrCanhBao ? (
-            <div className={`${UI.card} py-8 text-center text-[14px] text-[#6B7280]`}>
-              Không có quyền truy cập
-            </div>
-          ) : (
-            <>
-              <div className={UI.filterBar}>
-                <select
-                  aria-label="Trạng thái cảnh báo"
-                  value={alertStatusFilter}
-                  onChange={(e) =>
-                    setAlertStatusFilter(e.target.value as 'ALL' | IsrTrangThaiXuLy)
-                  }
-                  className={UI.select}
-                >
-                  <option value="ALL">Tất cả trạng thái</option>
-                  <option value="MOI">Mới</option>
-                  <option value="DANG_XU_LY">Đang xử lý</option>
-                  <option value="DA_XU_LY">Đã xử lý</option>
-                </select>
-                <button
-                  type="button"
-                  disabled={isScanning}
-                  onClick={async () => {
-                    setIsScanning(true);
-                    await onScanIsrAlerts(selectedDot);
-                    setIsScanning(false);
-                  }}
-                  className={`${UI.btnPrimary} ml-auto`}
-                >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  <span>{isScanning ? 'Đang quét...' : 'Chạy quét'}</span>
-                </button>
-              </div>
-
-              {/* Cảnh báo (AlertDot — NO full-row background tinting) */}
-              <div className={UI.tableWrap}>
-                <div className="overflow-x-auto max-h-[360px]">
-                  <table className="w-full text-[13px] border-collapse">
-                    <thead>
-                      <tr className={UI.tableHeadRow}>
-                        <th className="py-2.5 px-3">Mức độ</th>
-                        <th className="py-2.5 px-3">Mã CB</th>
-                        <th className="py-2.5 px-3">Đối tượng</th>
-                        <th className="py-2.5 px-3">Nội dung</th>
-                        <th className="py-2.5 px-3">Trạng thái</th>
-                        <th className="py-2.5 px-3 text-right">Thao tác</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {filteredAlerts.length === 0 ? (
-                        <EmptyTableRow colSpan={6} />
-                      ) : (
-                        filteredAlerts.map((cb) => (
-                          <tr key={cb.MaCB} className={UI.tableRow}>
-                            <td className="py-2 px-3 whitespace-nowrap">
-                              <AlertDot
-                                level={mucDoDot(cb.MucDo)}
-                                label={LABELS_ISR_MUC_DO[cb.MucDo]}
-                              />
-                            </td>
-                            <td className="py-2 px-3 font-mono text-[12px] text-[#1F3D2B] whitespace-nowrap">
-                              {cb.MaCB}
-                            </td>
-                            <td className="py-2 px-3 font-mono text-[12px] whitespace-nowrap">
-                              {cb.DoiTuong}
-                            </td>
-                            <td className="py-2 px-3 text-[#374151]">{cb.NoiDung}</td>
-                            <td className="py-2 px-3 whitespace-nowrap text-[12px] font-medium text-[#4B5563]">
-                              {LABELS_ISR_TRANG_THAI_XL[cb.TrangThaiXuLy]}
-                            </td>
-                            <td className="py-2 px-3 text-right whitespace-nowrap">
-                              {cb.TrangThaiXuLy === 'MOI' && (
-                                <button
-                                  type="button"
-                                  onClick={() => void onUpdateIsrCanhBaoStatus(cb.MaCB, 'DANG_XU_LY')}
-                                  className={UI.btnSecondary}
-                                >
-                                  Tiếp nhận
-                                </button>
-                              )}
-                              {cb.TrangThaiXuLy === 'DANG_XU_LY' && (
-                                <button
-                                  type="button"
-                                  onClick={() => void onUpdateIsrCanhBaoStatus(cb.MaCB, 'DA_XU_LY')}
-                                  className={UI.btnPrimary}
-                                >
-                                  Hoàn tất
-                                </button>
-                              )}
-                            </td>
-                          </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
-              {/* Quy tắc ISR_QUYTAC */}
-              <div className={UI.tableWrap}>
-                <div className="px-4 py-2.5 border-b border-[#E5E7EB] text-[13px] font-semibold">
-                  Quy tắc giám sát ({db.ISR_QUYTAC.length})
-                </div>
-                <table className="w-full text-[13px] border-collapse">
-                  <thead>
-                    <tr className={UI.tableHeadRow}>
-                      <th className="py-2 px-3">Mã QT</th>
-                      <th className="py-2 px-3">Tên quy tắc</th>
-                      <th className="py-2 px-3">Loại</th>
-                      <th className="py-2 px-3">Ngưỡng</th>
-                      <th className="py-2 px-3">Bật</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {db.ISR_QUYTAC.map((qt) => {
-                      const draft = draftThresholds[qt.MaQT] ?? String(qt.Nguong);
-                      return (
-                        <tr key={qt.MaQT} className={UI.tableRow}>
-                          <td className="py-2 px-3 font-mono font-medium text-[#1F3D2B]">
-                            {qt.MaQT}
-                          </td>
-                          <td className="py-2 px-3">{qt.TenQT}</td>
-                          <td className="py-2 px-3 text-[12px] text-[#4B5563]">
-                            {LABELS_ISR_LOAI_GS[qt.LoaiGS]}
-                          </td>
-                          <td className="py-2 px-3">
-                            <div className="inline-flex items-center gap-1.5">
-                              <input
-                                type="number"
-                                step="0.1"
-                                value={draft}
-                                onChange={(e) =>
-                                  setDraftThresholds((p) => ({ ...p, [qt.MaQT]: e.target.value }))
-                                }
-                                className={`${UI.input} w-20 font-mono`}
-                              />
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  void onUpdateIsrQuyTac(qt.MaQT, {
-                                    Nguong: parseFloat(draft),
-                                  })
-                                }
-                                className={UI.btnSecondary}
-                              >
-                                Lưu
-                              </button>
-                            </div>
-                          </td>
-                          <td className="py-2 px-3">
-                            <input
-                              type="checkbox"
-                              checked={qt.BatTat}
-                              onChange={(e) =>
-                                void onUpdateIsrQuyTac(qt.MaQT, { BatTat: e.target.checked })
-                              }
-                              className="w-4 h-4 accent-[#1F3D2B] cursor-pointer"
-                            />
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            </>
-          )}
+      <div className={UI.tableWrap}>
+        <div className="px-4 py-2.5 border-b border-[#E5E7EB] flex items-center justify-between text-[13px]">
+          <span className="font-semibold text-[#1F2937] flex items-center gap-2">
+            <ShieldAlert className="w-4 h-4 text-[#1F3D2B]" />
+            <span>Danh sách cảnh báo giám sát (CANHBAO — {rows.length})</span>
+          </span>
         </div>
-      )}
-
-      {/* TAB R: XÁC MINH */}
-      {activeTab === 'R' && (
-        <div className="space-y-4">
-          {!permissions.canVerifyIsrHoSo ? (
-            <div className={`${UI.card} py-8 text-center text-[14px] text-[#6B7280]`}>
-              Không có quyền truy cập
-            </div>
-          ) : (
-            <>
-              <div className={UI.filterBar}>
-                <input
-                  type="text"
-                  value={verifySearch}
-                  onChange={(e) => setVerifySearch(e.target.value)}
-                  placeholder="Tìm mã hồ sơ..."
-                  className={`${UI.input} w-44 font-mono`}
-                />
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {SHOWCASE_CASES.map((c) => (
-                    <button
-                      key={c.maHS}
-                      type="button"
-                      onClick={() => setVerifyModalMaHS(c.maHS)}
-                      className={UI.btnSecondary}
-                    >
-                      <ShieldCheck className="w-3.5 h-3.5 text-[#1F3D2B]" />
-                      <span>{c.label}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className={UI.tableWrap}>
-                <div className="overflow-x-auto max-h-[460px]">
-                  <table className="w-full text-[13px] border-collapse">
-                    <thead>
-                      <tr className={UI.tableHeadRow}>
-                        <th className="py-2.5 px-3">Mã XM</th>
-                        <th className="py-2.5 px-3">Mã HS</th>
-                        <th className="py-2.5 px-3">Loại kiểm tra</th>
-                        <th className="py-2.5 px-3">Kết quả</th>
-                        <th className="py-2.5 px-3">Người xác minh</th>
-                        <th className="py-2.5 px-3">Thời gian</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {filteredVerifyRecords.length === 0 ? (
-                        <EmptyTableRow colSpan={6} />
-                      ) : (
-                        filteredVerifyRecords.map((xm) => (
-                          <tr key={xm.MaXM} className={UI.tableRow}>
-                            <td className="py-2 px-3 font-mono text-[12px] text-[#1F3D2B]">
-                              {xm.MaXM}
-                            </td>
-                            <td className="py-2 px-3 font-mono font-medium">{xm.MaHS}</td>
-                            <td className="py-2 px-3">{LABELS_ISR_LOAI_XM[xm.LoaiXM]}</td>
-                            <td className="py-2 px-3 whitespace-nowrap">
-                              <AlertDot
-                                level={
-                                  xm.KetQua === 'NghiVan'
-                                    ? 'red'
-                                    : xm.KetQua === 'ChuaXacMinh'
-                                      ? 'yellow'
-                                      : 'green'
-                                }
-                                label={LABELS_ISR_KET_QUA_XM[xm.KetQua]}
-                              />
-                            </td>
-                            <td className="py-2 px-3 text-[#4B5563]">{xm.NguoiXacMinh}</td>
-                            <td className="py-2 px-3 font-mono text-[12px] text-[#6B7280]">
-                              {xm.ThoiGian}
-                            </td>
-                          </tr>
-                        ))
+        <div className="overflow-x-auto">
+          <table className="w-full text-[13px] border-collapse">
+            <thead>
+              <tr className={UI.tableHeadRow}>
+                <th className="py-2.5 px-3">Mã CB</th>
+                <th className="py-2.5 px-3">Loại</th>
+                <th className="py-2.5 px-3">Đối tượng</th>
+                <th className="py-2.5 px-3">Nội dung</th>
+                <th className="py-2.5 px-3">Mức</th>
+                <th className="py-2.5 px-3">Trạng thái / Xử lý</th>
+                <th className="py-2.5 px-3 text-right">Thao tác</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.length === 0 ? (
+                <EmptyTableRow colSpan={7} message="Chưa có cảnh báo nào khớp bộ lọc." />
+              ) : (
+                rows.map((cb) => (
+                  <tr key={cb.MaCB} className={UI.tableRow}>
+                    <td className="py-2 px-3 font-mono font-semibold text-[#1F3D2B]">
+                      CB#{cb.MaCB}
+                    </td>
+                    <td className="py-2 px-3 font-mono text-[12px] text-[#374151]">
+                      {cb.LoaiCB}
+                    </td>
+                    <td className="py-2 px-3 font-mono text-[12px]">{cb.DoiTuong}</td>
+                    <td className="py-2 px-3 max-w-[360px] whitespace-pre-wrap break-words text-[#1F2937]">
+                      <div>{cb.NoiDung}</div>
+                      <div className="text-[11px] font-mono text-[#6B7280] mt-0.5">
+                        {cb.ThoiGian}
+                      </div>
+                    </td>
+                    <td className="py-2 px-3">
+                      <AlertDot
+                        level={dotForSeverity(cb.MucDo)}
+                        label={`Mức ${cb.MucDo}`}
+                      />
+                    </td>
+                    <td className="py-2 px-3 text-[12px]">
+                      <div className="font-medium">{STATUS_LABELS[cb.TrangThaiXuLy]}</div>
+                      {cb.NguoiXuLy !== null && cb.NguoiXuLy !== undefined && (
+                        <div className="text-[11px] text-[#6B7280]">
+                          {userMap.get(cb.NguoiXuLy) ?? `ND#${cb.NguoiXuLy}`} · {cb.NgayXuLy ?? ''}
+                        </div>
                       )}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            </>
-          )}
+                    </td>
+                    <td className="py-2 px-3 text-right whitespace-nowrap space-x-1.5">
+                      {permissions.canManageIsrCanhBao && cb.TrangThaiXuLy === 'MOI' && (
+                        <button
+                          type="button"
+                          onClick={() => onUpdateIsrCanhBaoStatus(cb.MaCB, 'DA_NHAN')}
+                          className={UI.btnSecondary}
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          <span>Tiếp nhận</span>
+                        </button>
+                      )}
+                      {permissions.canManageIsrCanhBao && cb.TrangThaiXuLy !== 'DA_XU_LY' && (
+                        <button
+                          type="button"
+                          onClick={() => onUpdateIsrCanhBaoStatus(cb.MaCB, 'DA_XU_LY')}
+                          className={UI.btnPrimary}
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>Đã xử lý</span>
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
         </div>
-      )}
-
-      <IsrVerifyModal
-        isOpen={Boolean(verifyModalMaHS)}
-        maHS={verifyModalMaHS}
-        db={db}
-        currentUser={currentUser}
-        onVerifyIsrApplication={onVerifyIsrApplication}
-        onClose={() => setVerifyModalMaHS(null)}
-      />
+      </div>
     </div>
   );
 }

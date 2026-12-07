@@ -1,12 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowRight, Check, Clock, Pause, Play, RotateCcw } from 'lucide-react';
 import { DEMO_SCRIPT_10_MIN } from '../../data/cnCatalogAndDemoScript';
-import type { MaNhomQuyen, MenuKey } from '../../types/schema';
+import type { MaNhomId, MaNhomQuyen, MenuKey } from '../../types/schema';
 import { canAccessMenu } from '../../utils/rbac';
 import { ConfirmDialog, PageHeader, UI } from '../ui/AdminUi';
 
 interface KichBanDemoPageProps {
-  currentRole: MaNhomQuyen;
+  currentRole: MaNhomId | MaNhomQuyen;
   onNavigateMenu: (menu: MenuKey) => void;
   onOpenPublicLookup: () => void;
   onResetToDemoState: () => Promise<void>;

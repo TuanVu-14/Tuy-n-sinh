@@ -1,12 +1,17 @@
 import type { DatabaseState } from '../types/schema';
-import { validateBackupPayload } from './admissionLogic';
+import { SCHEMA_VERSION } from '../types/schema';
+import { SCHEMA_CATALOG } from '../data/schemaCatalog';
 import { sha256WebCryptoHex } from './crypto';
 
-export const BACKUP_SCHEMA_VERSION = '2.1.0-PhuLucB-ISR-36tables';
-export const SUPPORTED_BACKUP_SCHEMA_VERSIONS = [BACKUP_SCHEMA_VERSION] as const;
+export const BACKUP_SCHEMA_VERSION = SCHEMA_VERSION; // 3
+export const SUPPORTED_BACKUP_SCHEMA_VERSIONS = [SCHEMA_VERSION] as const;
+
+export const ALL_SCHEMA_V3_TABLE_NAMES = SCHEMA_CATALOG.map(
+  (t) => t.name
+) as (keyof DatabaseState)[];
 
 export interface VersionedBackupEnvelope {
-  schemaVersion: string;
+  schemaVersion: number;
   appName: string;
   exportedAt: string;
   tableCount: number;
@@ -35,6 +40,12 @@ export type BackupVerifyResult =
       actualHash?: string;
     };
 
+export function validateDatabaseStateV3(payload: unknown): payload is DatabaseState {
+  if (!payload || typeof payload !== 'object') return false;
+  const record = payload as Record<string, unknown>;
+  return ALL_SCHEMA_V3_TABLE_NAMES.every((table) => Array.isArray(record[table]));
+}
+
 function countRecordsInDb(db: DatabaseState): number {
   let total = 0;
   for (const val of Object.values(db)) {
@@ -44,7 +55,7 @@ function countRecordsInDb(db: DatabaseState): number {
 }
 
 /**
- * Tạo gói JSON sao lưu có phiên bản lược đồ (schemaVersion) và mã băm SHA-256 của phần dữ liệu.
+ * Tạo gói JSON sao lưu có schemaVersion = 3 và mã băm SHA-256 của dữ liệu 65 bảng.
  */
 export async function createSignedBackupEnvelopeAsync(
   db: DatabaseState,
@@ -56,7 +67,7 @@ export async function createSignedBackupEnvelopeAsync(
     schemaVersion: BACKUP_SCHEMA_VERSION,
     appName: 'MTA-TSQS-Admission-System',
     exportedAt,
-    tableCount: Object.keys(db).length,
+    tableCount: ALL_SCHEMA_V3_TABLE_NAMES.length,
     totalRecords: countRecordsInDb(db),
     checksumAlgorithm: 'SHA-256',
     payloadHash,
@@ -65,12 +76,7 @@ export async function createSignedBackupEnvelopeAsync(
 }
 
 /**
- * Đọc và kiểm tra toàn vẹn tệp JSON sao lưu:
- * 1) Kiểm tra cú pháp JSON hợp lệ
- * 2) Kiểm tra cấu trúc gói có schemaVersion & payloadHash (từ chối tệp không có phiên bản/băm)
- * 3) Kiểm tra schemaVersion nằm trong danh sách phiên bản lược đồ được hỗ trợ
- * 4) Kiểm tra đủ 36 bảng (32 Phụ lục B + 4 bảng ISR)
- * 5) Tính lại SHA-256 của trường data và đối chiếu khớp tuyệt đối với payloadHash
+ * Đọc và kiểm tra toàn vẹn tệp JSON sao lưu lược đồ v3 (65 bảng TUYENSINH_MTA).
  */
 export async function parseAndVerifyBackupEnvelopeAsync(
   jsonText: string
@@ -90,13 +96,13 @@ export async function parseAndVerifyBackupEnvelopeAsync(
     return {
       ok: false,
       reason: 'MISSING_ENVELOPE',
-      error: 'Cấu trúc tệp sao lưu không hợp lệ (thiếu siêu dữ liệu phiên bản lược đồ và mã băm).',
+      error: 'Cấu trúc tệp sao lưu không hợp lệ (thiếu phiên bản lược đồ và mã băm).',
     };
   }
 
   const candidate = raw as Record<string, unknown>;
   if (
-    typeof candidate.schemaVersion !== 'string' ||
+    candidate.schemaVersion === undefined ||
     typeof candidate.payloadHash !== 'string' ||
     !candidate.data ||
     typeof candidate.data !== 'object'
@@ -104,26 +110,23 @@ export async function parseAndVerifyBackupEnvelopeAsync(
     return {
       ok: false,
       reason: 'MISSING_ENVELOPE',
-      error:
-        'Tệp sao lưu thiếu trường schemaVersion, payloadHash hoặc data theo chuẩn bảo toàn dữ liệu.',
+      error: 'Tệp sao lưu thiếu trường schemaVersion, payloadHash hoặc data.',
     };
   }
 
-  if (
-    !(SUPPORTED_BACKUP_SCHEMA_VERSIONS as readonly string[]).includes(candidate.schemaVersion)
-  ) {
+  if (candidate.schemaVersion !== BACKUP_SCHEMA_VERSION) {
     return {
       ok: false,
       reason: 'UNSUPPORTED_SCHEMA',
-      error: `Phiên bản lược đồ "${candidate.schemaVersion}" không tương thích (hệ thống yêu cầu ${BACKUP_SCHEMA_VERSION}).`,
+      error: `Phiên bản lược đồ "${String(candidate.schemaVersion)}" không tương thích (hệ thống yêu cầu schemaVersion = ${BACKUP_SCHEMA_VERSION}).`,
     };
   }
 
-  if (!validateBackupPayload(candidate.data)) {
+  if (!validateDatabaseStateV3(candidate.data)) {
     return {
       ok: false,
       reason: 'INVALID_TABLES',
-      error: 'Dữ liệu bên trong tệp sao lưu không đủ 36 bảng chuẩn (32 Phụ lục B + 4 bảng ISR).',
+      error: `Dữ liệu bên trong tệp sao lưu không đủ ${ALL_SCHEMA_V3_TABLE_NAMES.length} bảng chuẩn TUYENSINH_MTA v3.`,
     };
   }
 
@@ -141,7 +144,7 @@ export async function parseAndVerifyBackupEnvelopeAsync(
   }
 
   const envelope: VersionedBackupEnvelope = {
-    schemaVersion: candidate.schemaVersion,
+    schemaVersion: BACKUP_SCHEMA_VERSION,
     appName:
       typeof candidate.appName === 'string'
         ? candidate.appName
@@ -150,7 +153,7 @@ export async function parseAndVerifyBackupEnvelopeAsync(
       typeof candidate.exportedAt === 'string'
         ? candidate.exportedAt
         : new Date().toISOString(),
-    tableCount: Object.keys(candidate.data).length,
+    tableCount: ALL_SCHEMA_V3_TABLE_NAMES.length,
     totalRecords: countRecordsInDb(candidate.data),
     checksumAlgorithm: 'SHA-256',
     payloadHash: expectedHash,

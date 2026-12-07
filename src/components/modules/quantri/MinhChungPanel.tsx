@@ -13,30 +13,41 @@ import {
   XCircle,
 } from 'lucide-react';
 import type { DatabaseState, MenuKey, NGUOIDUNG } from '../../../types/schema';
+import { DATABASE_TABLE_METADATA, SCHEMA_VERSION } from '../../../types/schema';
 import { computeAdmissionScore } from '../../../utils/admissionLogic';
 import { computeUnitIssueZScores, detectNearDuplicateCandidates } from '../../../utils/anomalyEngine';
 import { decryptAesGcm, encryptAesGcm, verifyAuditChainAsync } from '../../../utils/crypto';
 import { computeDssCommandCenter } from '../../../utils/dssEngine';
-import { canApproveChangeRequest, getVisibleMenus } from '../../../utils/rbac';
+import {
+  ROLE_PERMISSIONS,
+  canApproveChangeRequest,
+  getVisibleMenus,
+  isBusinessFunction,
+} from '../../../utils/rbac';
 import { chuyenTrangThai } from '../../../utils/stateMachine';
 
 interface MinhChungPanelProps {
   db: DatabaseState;
   currentUser: NGUOIDUNG;
   systemDate: string;
+  maskedCccdMap: Record<number, string>;
   onCancelApplication: (
     maHS: string,
     lyDo: string
-  ) => Promise<{ ok: true } | { ok: false; error: string }>;
+  ) => Promise<{ ok: boolean; error?: string }>;
   onCreateYeuCau: (input: {
-    MaHS: string;
-    LoaiYeuCau: 'CHINH_SUA_THONG_TIN';
-    NoiDung: string;
-  }) => Promise<{ ok: true; maYC: string } | { ok: false; error: string }>;
+    TenBang: string;
+    MaBanGhi: string;
+    GiaTriCu: string;
+    GiaTriMoi: string;
+    LyDo: string;
+    CanCu: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
   onResolveYeuCau: (
-    maYC: string,
-    decision: 'DA_DUYET' | 'TU_CHOI'
-  ) => Promise<{ ok: true } | { ok: false; error: string }>;
+    maYC: number,
+    decision: 'DA_DUYET' | 'TU_CHOI',
+    ghiChuDuyet?: string
+  ) => Promise<{ ok: boolean; error?: string }>;
   onNavigateMenu: (menu: MenuKey) => void;
 }
 
@@ -54,6 +65,7 @@ export function MinhChungPanel({
   db,
   currentUser,
   systemDate,
+  maskedCccdMap,
   onCancelApplication,
   onCreateYeuCau,
   onResolveYeuCau,
@@ -75,9 +87,9 @@ export function MinhChungPanel({
     childElements: number;
   }>({ checked: false, scriptNodes: 0, childElements: 0 });
 
-  // E3: Soft-cancel DA_HUY live proof
+  // E3: Soft-cancel TRA_LAI live proof
   const cancellableApps = useMemo(
-    () => db.HOSO.filter((h) => h.TrangThai !== 'DA_HUY').slice(0, 15),
+    () => db.HOSO.filter((h) => h.TrangThai !== 'TRA_LAI').slice(0, 15),
     [db.HOSO]
   );
   const [e3TargetMaHS, setE3TargetMaHS] = useState(cancellableApps[0]?.MaHS ?? 'HS26-0001');
@@ -98,13 +110,13 @@ export function MinhChungPanel({
     message: string;
   } | null>(null);
 
-  // E5: THISINH_BM before/after encryption inspection
-  const [e5MaTS, setE5MaTS] = useState(db.THISINH_BM[0]?.MaTS ?? 'TS001');
+  // E5: THISINH_BM before/after encryption inspection (MaTS: number in Schema v2)
+  const [e5MaTS, setE5MaTS] = useState<number>(db.THISINH_BM[0]?.MaTS ?? 1);
   const [e5Decrypted, setE5Decrypted] = useState<{
-    maTS: string;
+    maTS: number;
     diaChi: string;
-    sucKhoe: string;
-    lyLich: string;
+    soDienThoai: string;
+    email: string;
   } | null>(null);
   const [e5Decrypting, setE5Decrypting] = useState(false);
 
@@ -173,7 +185,7 @@ export function MinhChungPanel({
       setE3Result({
         maHS: target,
         totalBefore,
-        totalAfter: totalBefore, // HOSO length never decreases
+        totalAfter: totalBefore,
         theoDoiBefore,
         theoDoiAfter: theoDoiBefore + 1,
         nhatKyBefore,
@@ -183,52 +195,50 @@ export function MinhChungPanel({
   };
 
   const runE4SodProof = async () => {
-    // Tìm yêu cầu CHO_DUYET do chính currentUser gửi; nếu chưa có thì tự tạo mới rồi thử tự duyệt
-    let existing = db.YEUCAU_THAYDOI.find(
-      (y) =>
-        y.TrangThai === 'CHO_DUYET' &&
-        (y.NguoiGuiMaND === currentUser.MaND ||
-          y.NguoiGui.trim().toLowerCase() === currentUser.HoTen.trim().toLowerCase())
+    const existing = db.YEUCAU_THAYDOI.find(
+      (y) => y.TrangThai === 'CHO_DUYET' && y.NguoiDeXuat === currentUser.MaND
     );
-    let targetMaYC = existing?.MaYC;
-    if (!targetMaYC) {
+    if (!existing) {
       const created = await onCreateYeuCau({
-        MaHS: db.HOSO[0]?.MaHS ?? 'HS26-0001',
-        LoaiYeuCau: 'CHINH_SUA_THONG_TIN',
-        NoiDung: 'Minh chứng E4: Yêu cầu thử nghiệm tự phê duyệt để kiểm tra quy tắc SoD',
+        TenBang: 'HOSO',
+        MaBanGhi: db.HOSO[0]?.MaHS ?? 'HS26-0001',
+        GiaTriCu: 'MaDTUT=00',
+        GiaTriMoi: 'MaDTUT=01',
+        LyDo: 'Minh chứng E4: Yêu cầu thử nghiệm tự phê duyệt để kiểm tra quy tắc SoD',
+        CanCu: 'Biên bản kiểm thử E4',
       });
       if (!created.ok) {
-        setE4Result({ maYC: '—', blocked: true, message: created.error });
+        setE4Result({
+          maYC: '—',
+          blocked: true,
+          message: created.error ?? 'Bị chặn theo quy tắc phân quyền.',
+        });
         return;
       }
-      targetMaYC = created.maYC;
-      // Kiểm tra trực tiếp bằng hàm canApproveChangeRequest nếu state vừa xếp hàng
-      const syntheticReq = {
-        MaYC: targetMaYC,
-        MaHS: db.HOSO[0]?.MaHS ?? 'HS26-0001',
-        LoaiYeuCau: 'CHINH_SUA_THONG_TIN' as const,
-        NoiDung: 'Minh chứng E4',
-        NguoiGui: currentUser.HoTen,
-        NguoiGuiMaND: currentUser.MaND,
-        NgayGui: systemDate,
-        TrangThai: 'CHO_DUYET' as const,
-      };
-      const sod = canApproveChangeRequest(syntheticReq, currentUser);
+      const syntheticMaYC = db.YEUCAU_THAYDOI.length + 1;
+      const sod = canApproveChangeRequest(
+        {
+          MaYC: syntheticMaYC,
+          NguoiDeXuat: currentUser.MaND,
+          TrangThai: 'CHO_DUYET',
+        },
+        currentUser
+      );
       setE4Result({
-        maYC: targetMaYC,
+        maYC: `YC#${syntheticMaYC}`,
         blocked: !sod.ok,
         message: sod.ok ? 'Cảnh báo: không bị chặn' : sod.error,
       });
       return;
     }
 
-    const res = await onResolveYeuCau(targetMaYC, 'DA_DUYET');
+    const res = await onResolveYeuCau(existing.MaYC, 'DA_DUYET');
     setE4Result({
-      maYC: targetMaYC,
+      maYC: `YC#${existing.MaYC}`,
       blocked: !res.ok,
       message: res.ok
         ? 'Cảnh báo: không bị chặn'
-        : res.error,
+        : (res.error ?? 'Tự duyệt bị từ chối theo quy tắc SoD.'),
     });
   };
 
@@ -236,24 +246,34 @@ export function MinhChungPanel({
     setTnRunning(true);
     const results: TnTestResult[] = [];
 
-    // TN01: 32 bảng Phụ lục B + CERD D=0 + Quản trị không đọc NV
+    // TN01: 65 bảng Schema v3 + CERD D=0 + Quản trị không đọc NV
     const t1 = performance.now();
     const tableKeys = Object.keys(db);
-    const hasDelete = db.PHANQUYEN.some((p) => p.QuyenD);
-    const adminReadBiz = db.NHOMND.find((n) => n.MaNhom === 'QUAN_TRI')?.DocDuLieuNghiepVu ?? true;
-    const tn01Pass = tableKeys.length >= 30 && !hasDelete && !adminReadBiz;
+    const hasDelete = db.PHANQUYEN.some((p) => Number(p.QuyenD) === 1);
+    const adminHasBizPerm = db.PHANQUYEN.some(
+      (p) =>
+        p.MaNhom === 8 &&
+        isBusinessFunction(p.MaCN) &&
+        (p.QuyenC === 1 || p.QuyenE === 1 || p.QuyenR === 1 || p.QuyenRun === 1)
+    );
+    const adminReadBiz = ROLE_PERMISSIONS.QUAN_TRI.canReadBusinessData || adminHasBizPerm;
+    const tn01Pass =
+      tableKeys.length === DATABASE_TABLE_METADATA.length &&
+      tableKeys.length === 65 &&
+      !hasDelete &&
+      !adminReadBiz;
     results.push({
       id: 'TN01',
-      title: 'Kiến trúc 32 bảng Phụ lục B, CERD (D=0) & Phân tách Quản trị',
+      title: `Kiến trúc ${DATABASE_TABLE_METADATA.length} bảng Schema v${SCHEMA_VERSION}, CERD (D=0) & Phân tách Quản trị`,
       passed: tn01Pass,
-      detail: `${tableKeys.length} bảng CSDL · QuyenD=true: ${hasDelete ? 'CÓ' : '0/80'} · QUAN_TRI.DocDuLieuNghiepVu=${String(adminReadBiz)}`,
+      detail: `${tableKeys.length} bảng CSDL · QuyenD=1: ${hasDelete ? 'CÓ' : `0/${db.PHANQUYEN.length}`} · QUAN_TRI đọc NV=${String(adminReadBiz)}`,
       durationMs: Math.max(1, Math.round(performance.now() - t1)),
     });
 
     // TN02: Công thức tính ĐXT CN3.3
     const t2 = performance.now();
     const low = computeAdmissionScore(21.0, 2.0, 22.5);
-    const high = computeAdmissionScore(27.0, 2.0, 22.5); // 27 + ((30-27)/7.5)*2 = 27.80
+    const high = computeAdmissionScore(27.0, 2.0, 22.5);
     const tn02Pass = low.diemXetTuyen === 23.0 && high.diemXetTuyen === 27.8;
     results.push({
       id: 'TN02',
@@ -295,7 +315,7 @@ export function MinhChungPanel({
       id: 'TN04',
       title: 'Web Crypto AES-256-GCM (THISINH_BM) & Chuỗi băm SHA-256 (NHATKY)',
       passed: tn04Pass,
-      detail: `AES-GCM round-trip: ${plain === probeText ? 'KHỚP' : 'LỖI'} · Chuỗi NHATKY (${db.NHATKY.length} dòng): ${chain.valid ? 'TOÀN VẸN 100%' : `ĐỨT TẠI ${chain.brokenAtMaNK}`}`,
+      detail: `AES-GCM round-trip: ${plain === probeText ? 'KHỚP' : 'LỖI'} · Chuỗi NHATKY (${db.NHATKY.length} dòng): ${chain.valid ? 'TOÀN VẸN 100%' : `ĐỨT TẠI #${chain.brokenAtMaNK}`}`,
       durationMs: Math.max(1, Math.round(performance.now() - t4)),
     });
 
@@ -305,9 +325,8 @@ export function MinhChungPanel({
     const nearDups = detectNearDuplicateCandidates(db);
     const selfCheck = canApproveChangeRequest(
       {
-        MaYC: 'YC_TEST',
-        NguoiGui: currentUser.HoTen,
-        NguoiGuiMaND: currentUser.MaND,
+        MaYC: 999,
+        NguoiDeXuat: currentUser.MaND,
         TrangThai: 'CHO_DUYET',
       },
       currentUser
@@ -331,7 +350,7 @@ export function MinhChungPanel({
       <div className="bg-white border border-[#D4DCD7] rounded-md p-3.5 flex flex-wrap items-center justify-between gap-3">
         <div className="text-xs font-bold text-[#111C17] flex items-center gap-1.5">
           <FileCheck2 className="w-4 h-4 text-[#1B3B2B]" />
-          <span>Bộ Minh chứng Bảo vệ Đồ án (E1–E7):</span>
+          <span>Bộ Minh chứng (E1–E7 · bổ sung):</span>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
           {(['ALL', 'E1', 'E2', 'E3', 'E4', 'E5', 'E6', 'E7'] as EvidenceId[]).map((id) => (
@@ -357,7 +376,7 @@ export function MinhChungPanel({
           <div className="px-5 py-3.5 border-b border-[#E5EAE7] flex flex-wrap items-center justify-between gap-2 bg-[#F8FAF9]">
             <h3 className="text-sm font-bold text-[#111C17] flex items-center gap-2">
               <KeyRound className="w-4 h-4 text-[#1B3B2B]" />
-              <span>E1 — Bảng NGUOIDUNG chỉ lưu MatKhauHash (PBKDF2-SHA256), không lưu mật khẩu rõ</span>
+              <span>E1 — Bảng NGUOIDUNG chỉ lưu MatKhauHash (PBKDF2-SHA256)</span>
             </h3>
             <span className="font-mono text-xs font-bold text-[#15803D]">
               {e1Inspection.forbidden.length === 0 && e1Inspection.allHashed
@@ -376,7 +395,7 @@ export function MinhChungPanel({
                     <th className="py-2 px-3">MaND</th>
                     <th className="py-2 px-3">TenDangNhap</th>
                     <th className="py-2 px-3">MaNhom</th>
-                    <th className="py-2 px-3">MatKhauHash (Web Crypto PBKDF2-SHA256)</th>
+                    <th className="py-2 px-3">MatKhauHash (PBKDF2-SHA256)</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#EAEFEA]">
@@ -433,7 +452,7 @@ export function MinhChungPanel({
             </form>
             <div className="p-3 bg-[#F4F8F5] border border-[#C9DBD0] rounded space-y-1.5">
               <div className="text-[11px] font-semibold text-[#36473E]">
-                Kết quả hiển thị qua React Text Node (chuỗi bị vô hiệu hóa hoàn toàn):
+                Kết quả hiển thị qua React Text Node:
               </div>
               <div
                 ref={xssRenderBoxRef}
@@ -443,8 +462,8 @@ export function MinhChungPanel({
               </div>
               {xssDomAudit.checked && (
                 <div className="font-mono text-[11px] text-[#15803D] font-semibold">
-                  ✓ Kiểm tra DOM trực tiếp: thẻ &lt;script&gt; thực thi = {xssDomAudit.scriptNodes} ·
-                  phần tử HTML con được chèn = {xssDomAudit.childElements} (an toàn tuyệt đối).
+                  Kiểm tra DOM trực tiếp: thẻ &lt;script&gt; = {xssDomAudit.scriptNodes} · phần tử
+                  HTML con = {xssDomAudit.childElements} (an toàn).
                 </div>
               )}
             </div>
@@ -458,11 +477,11 @@ export function MinhChungPanel({
           <div className="px-5 py-3.5 border-b border-[#E5EAE7] flex flex-wrap items-center justify-between gap-2 bg-[#F8FAF9]">
             <h3 className="text-sm font-bold text-[#111C17] flex items-center gap-2">
               <ShieldAlert className="w-4 h-4 text-[#1B3B2B]" />
-              <span>E3 — Hủy hồ sơ bằng trạng thái DA_HUY (không xóa vật lý) &amp; Kiểm tra THEODOI_HS, NHATKY</span>
+              <span>E3 — Hủy / trả hồ sơ bằng trạng thái TRA_LAI (không xóa vật lý)</span>
             </h3>
             <span className="font-mono text-xs font-semibold text-[#1B3B2B]">
-              Tổng HOSO: {db.HOSO.length} · DA_HUY:{' '}
-              {db.HOSO.filter((h) => h.TrangThai === 'DA_HUY').length}
+              Tổng HOSO: {db.HOSO.length} · TRA_LAI:{' '}
+              {db.HOSO.filter((h) => h.TrangThai === 'TRA_LAI').length}
             </span>
           </div>
           <div className="p-4 space-y-3 text-xs">
@@ -484,23 +503,21 @@ export function MinhChungPanel({
                 onClick={runE3CancelProof}
                 className="h-9 px-4 bg-[#991B1B] hover:bg-[#7F1D1D] text-white font-semibold rounded cursor-pointer"
               >
-                Chạy minh chứng E3: Hủy hồ sơ sang DA_HUY
+                Chạy minh chứng E3: Hủy sang DA_HUY
               </button>
             </div>
             {e3Result && (
               <div className="p-3 bg-[#F0FDF4] border border-[#BBF7D0] rounded space-y-1 font-mono text-[11px] text-[#166534]">
                 <div>
-                  ✓ Hồ sơ <strong>{e3Result.maHS}</strong> đã chuyển sang{' '}
-                  <strong>DA_HUY</strong>.
+                  Hồ sơ <strong>{e3Result.maHS}</strong> đã chuyển sang <strong>DA_HUY</strong>.
                 </div>
                 <div>
-                  ✓ Số bản ghi bảng HOSO trước/sau: <strong>{e3Result.totalBefore}</strong> →{' '}
+                  Số bản ghi HOSO trước/sau: <strong>{e3Result.totalBefore}</strong> →{' '}
                   <strong>{db.HOSO.length}</strong> (không xóa vật lý).
                 </div>
                 <div>
-                  ✓ Bảng THEODOI_HS (chỉ ghi thêm): {e3Result.theoDoiBefore} →{' '}
-                  <strong>{db.THEODOI_HS.length}</strong> dòng · Bảng NHATKY (SHA-256):{' '}
-                  {e3Result.nhatKyBefore} → <strong>{db.NHATKY.length}</strong> dòng.
+                  THEODOI_HS: {e3Result.theoDoiBefore} → <strong>{db.THEODOI_HS.length}</strong> ·
+                  NHATKY: {e3Result.nhatKyBefore} → <strong>{db.NHATKY.length}</strong>.
                 </div>
               </div>
             )}
@@ -526,7 +543,7 @@ export function MinhChungPanel({
               onClick={runE4SodProof}
               className="h-9 px-4 bg-[#1B3B2B] hover:bg-[#142D20] text-white font-semibold rounded cursor-pointer"
             >
-              Chạy minh chứng E4: Thử tự duyệt yêu cầu do chính mình đề xuất
+              Chạy minh chứng E4: Thử tự duyệt yêu cầu của mình
             </button>
             {e4Result && (
               <div
@@ -544,7 +561,7 @@ export function MinhChungPanel({
                 <div>
                   <div className="font-bold">
                     {e4Result.blocked
-                      ? `ĐẠT — Hệ thống đã chặn tự duyệt yêu cầu ${e4Result.maYC}`
+                      ? `ĐẠT — Đã chặn tự duyệt yêu cầu ${e4Result.maYC}`
                       : `KHÔNG ĐẠT — ${e4Result.maYC}`}
                   </div>
                   <div className="mt-0.5">{e4Result.message}</div>
@@ -561,21 +578,21 @@ export function MinhChungPanel({
           <div className="px-5 py-3.5 border-b border-[#E5EAE7] flex flex-wrap items-center justify-between gap-2 bg-[#F8FAF9]">
             <h3 className="text-sm font-bold text-[#111C17] flex items-center gap-2">
               <Eye className="w-4 h-4 text-[#1B3B2B]" />
-              <span>E5 — Dữ liệu bảng THISINH_BM trước &amp; sau mã hóa AES-256-GCM / HMAC-SHA256</span>
+              <span>E5 — Bảng THISINH_BM trước &amp; sau mã hóa AES-256-GCM / SHA-256</span>
             </h3>
             <div className="flex items-center gap-2">
               <select
                 aria-label="Chọn thí sinh kiểm chứng mã hóa E5"
                 value={e5Row.MaTS}
                 onChange={(e) => {
-                  setE5MaTS(e.target.value);
+                  setE5MaTS(Number(e.target.value));
                   setE5Decrypted(null);
                 }}
                 className="h-8 px-2 font-mono text-xs bg-white border border-[#C6D1CA] rounded"
               >
                 {db.THISINH_BM.slice(0, 20).map((b) => (
                   <option key={b.MaTS} value={b.MaTS}>
-                    {b.MaTS} ({b.CCCD_Masked})
+                    MaTS #{b.MaTS} ({maskedCccdMap[b.MaTS] ?? '************'})
                   </option>
                 ))}
               </select>
@@ -584,12 +601,12 @@ export function MinhChungPanel({
                 disabled={e5Decrypting}
                 onClick={async () => {
                   setE5Decrypting(true);
-                  const [diaChi, sucKhoe, lyLich] = await Promise.all([
-                    decryptAesGcm(e5Row.DiaChi_Enc),
-                    decryptAesGcm(e5Row.SucKhoe_Enc),
-                    decryptAesGcm(e5Row.LyLich_Enc),
+                  const [diaChi, soDienThoai, email] = await Promise.all([
+                    decryptAesGcm(e5Row.DiaChi_MaHoa),
+                    decryptAesGcm(e5Row.SoDienThoai_MaHoa),
+                    decryptAesGcm(e5Row.Email_MaHoa),
                   ]);
-                  setE5Decrypted({ maTS: e5Row.MaTS, diaChi, sucKhoe, lyLich });
+                  setE5Decrypted({ maTS: e5Row.MaTS, diaChi, soDienThoai, email });
                   setE5Decrypting(false);
                 }}
                 className="h-8 px-3 bg-[#1B3B2B] hover:bg-[#142D20] text-white text-xs font-semibold rounded cursor-pointer"
@@ -601,39 +618,48 @@ export function MinhChungPanel({
           <div className="p-4 grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
             <div className="p-3 bg-[#F6F8F7] border border-[#DCE3DF] rounded space-y-1.5 font-mono text-[11px]">
               <div className="font-bold text-[#1B3B2B]">
-                Bản mã lưu trong localStorage (THISINH_BM · {e5Row.MaTS})
+                Bản mã lưu trong localStorage (THISINH_BM · MaTS #{e5Row.MaTS})
               </div>
               <div className="break-all">
-                <strong>CCCD_Hash (HMAC):</strong> {e5Row.CCCD_Hash}
+                <strong>SoCCCD_Bam (HMAC):</strong> {e5Row.SoCCCD_Bam}
               </div>
               <div className="break-all">
-                <strong>DiaChi_Enc:</strong> {e5Row.DiaChi_Enc}
+                <strong>SoCCCD_MaHoa:</strong> {e5Row.SoCCCD_MaHoa}
               </div>
               <div className="break-all">
-                <strong>SucKhoe_Enc:</strong> {e5Row.SucKhoe_Enc}
+                <strong>DiaChi_MaHoa:</strong> {e5Row.DiaChi_MaHoa}
               </div>
               <div className="break-all">
-                <strong>LyLich_Enc:</strong> {e5Row.LyLich_Enc}
+                <strong>SoDienThoai_MaHoa:</strong> {e5Row.SoDienThoai_MaHoa}
+              </div>
+              <div className="break-all">
+                <strong>Email_MaHoa:</strong> {e5Row.Email_MaHoa}
               </div>
             </div>
             <div className="p-3 bg-[#F0FDF4] border border-[#BBF7D0] rounded space-y-1.5 text-xs">
               <div className="font-bold text-[#166534]">
-                Bản rõ sau giải mã Web Crypto AES-256-GCM ({e5Cb?.HoTen ?? e5Row.MaTS})
+                Bản rõ sau giải mã ({e5Cb?.HoTen ?? `MaTS #${e5Row.MaTS}`})
               </div>
               {e5Decrypted && e5Decrypted.maTS === e5Row.MaTS ? (
                 <>
                   <div>
                     <strong>CCCD che:</strong>{' '}
-                    <span className="font-mono">{e5Row.CCCD_Masked}</span> (không lưu CCCD rõ)
+                    <span className="font-mono">
+                      {maskedCccdMap[e5Row.MaTS] ?? '************'}
+                    </span>{' '}
+                    (không lưu CCCD rõ)
+                  </div>
+                  <div>
+                    <strong>Dân tộc:</strong> {e5Row.DanToc}
                   </div>
                   <div>
                     <strong>Địa chỉ:</strong> {e5Decrypted.diaChi}
                   </div>
                   <div>
-                    <strong>Sức khỏe:</strong> {e5Decrypted.sucKhoe}
+                    <strong>Số điện thoại:</strong> {e5Decrypted.soDienThoai}
                   </div>
                   <div>
-                    <strong>Lý lịch:</strong> {e5Decrypted.lyLich}
+                    <strong>Email:</strong> {e5Decrypted.email}
                   </div>
                 </>
               ) : (
@@ -653,7 +679,7 @@ export function MinhChungPanel({
           <div className="px-5 py-3.5 border-b border-[#E5EAE7] flex flex-wrap items-center justify-between gap-2 bg-[#F8FAF9]">
             <h3 className="text-sm font-bold text-[#111C17] flex items-center gap-2">
               <Terminal className="w-4 h-4 text-[#1B3B2B]" />
-              <span>E6 — Bộ Kiểm thử Tự động TN01–TN05 (Chạy trực tiếp trên trình duyệt)</span>
+              <span>E6 — Bộ Kiểm thử Tự động TN01–TN05</span>
             </h3>
             <button
               type="button"
@@ -669,8 +695,8 @@ export function MinhChungPanel({
             {!tnResults ? (
               <p className="text-xs text-[#55665C]">
                 Bấm <strong>&ldquo;Chạy kiểm thử TN01–TN05&rdquo;</strong> để kiểm định tự động
-                lược đồ 32 bảng, công thức ĐXT, máy trạng thái, mã hóa Web Crypto và phát hiện bất
-                thường.
+                lược đồ 49 bảng Schema v2, công thức ĐXT, máy trạng thái, mã hóa Web Crypto và phát
+                hiện bất thường.
               </p>
             ) : (
               <div className="overflow-x-auto border border-[#DCE3DF] rounded">
@@ -716,7 +742,7 @@ export function MinhChungPanel({
           <div className="px-5 py-3.5 border-b border-[#E5EAE7] flex flex-wrap items-center justify-between gap-2 bg-[#F8FAF9]">
             <h3 className="text-sm font-bold text-[#111C17] flex items-center gap-2">
               <BarChart3 className="w-4 h-4 text-[#1B3B2B]" />
-              <span>E7 — Minh chứng Phân hệ Hỗ trợ Ra quyết định (DSS1–DSS6 · Ngày {systemDate})</span>
+              <span>E7 — Phân hệ Hỗ trợ Ra quyết định (DSS1–DSS6 · Ngày {systemDate})</span>
             </h3>
             {canOpenDss ? (
               <button
@@ -724,11 +750,11 @@ export function MinhChungPanel({
                 onClick={() => onNavigateMenu('bao_cao')}
                 className="h-8 px-3 bg-[#1B3B2B] hover:bg-[#142D20] text-white text-xs font-semibold rounded cursor-pointer"
               >
-                Mở Phòng chỉ huy DSS đầy đủ
+                Mở Phòng chỉ huy DSS
               </button>
             ) : (
               <span className="font-mono text-[11px] text-[#991B1B]">
-                (Nhóm QUAN_TRI bị tách biệt menu nghiệp vụ — chỉ xem tổng hợp ẩn danh)
+                (Nhóm QUAN_TRI bị tách biệt menu nghiệp vụ)
               </span>
             )}
           </div>
@@ -740,16 +766,16 @@ export function MinhChungPanel({
                 {dssSnapshot.dss1Totals.warningCount} Vàng
               </div>
               <div className="text-[11px] text-[#55665C] mt-0.5">
-                Đơn vị chậm ≤ -25% (Đỏ) / ≤ -10% (Vàng)
+                Chậm ≤ -25% (Đỏ) / ≤ -10% (Vàng)
               </div>
             </div>
             <div className="p-3 bg-[#F6F8F7] border border-[#DCE3DF] rounded">
-              <div className="font-semibold text-[#1B3B2B]">DSS2 — Hồ sơ quá hạn xử lý</div>
+              <div className="font-semibold text-[#1B3B2B]">DSS2 — Hồ sơ quá hạn</div>
               <div className="mt-1 font-mono text-sm font-bold text-[#B45309]">
                 {dssSnapshot.dss2Overdue.length} hồ sơ cảnh báo
               </div>
               <div className="text-[11px] text-[#55665C] mt-0.5">
-                DA_NHAN &gt; 3 ngày hoặc CHO_BO_SUNG quá hạn
+                DA_NHAN &gt; 3 ngày hoặc PHIEU_BOSUNG quá hạn
               </div>
             </div>
             <div className="p-3 bg-[#F6F8F7] border border-[#DCE3DF] rounded">
@@ -762,7 +788,7 @@ export function MinhChungPanel({
               </div>
             </div>
             <div className="p-3 bg-[#F6F8F7] border border-[#DCE3DF] rounded">
-              <div className="font-semibold text-[#1B3B2B]">DSS5 &amp; DSS6 — Nhập học &amp; Dự bị</div>
+              <div className="font-semibold text-[#1B3B2B]">DSS5 &amp; DSS6 — Nhập học</div>
               <div className="mt-1 font-mono text-sm font-bold text-[#15803D]">
                 {dssSnapshot.dss6Totals.daNhapHoc} nhập học ·{' '}
                 {dssSnapshot.dss5TotalReserveNeeded} cần dự bị

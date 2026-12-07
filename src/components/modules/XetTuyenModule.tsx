@@ -34,7 +34,11 @@ import {
   makeQuotaKey,
   simulateCutoffScores,
 } from '../../utils/admissionLogic';
-import { type RolePermissions, isScoreOnlyScopedRole } from '../../utils/rbac';
+import { type RolePermissionSet, isScoreOnlyScopedRole } from '../../utils/rbac';
+import {
+  buildDiemXetTuyenMap,
+  findFlaggedVerificationHosos,
+} from '../../utils/schemaHelpers';
 import {
   type FourWayReconciliationResult,
   type ParsedImportResult,
@@ -59,39 +63,38 @@ interface XetTuyenModuleProps {
   db: DatabaseState;
   currentUser: NGUOIDUNG;
   systemDate: string;
+  maskedCccdMap: Record<number, string>;
   cutoffPlans: CutoffPlan[];
   cutoffWorkflows: Record<string, CutoffApprovalWorkflow>;
   supplementalRequests: SupplementalCallRequest[];
-  permissions: RolePermissions;
+  permissions: RolePermissionSet;
   requestedSubTab?: string | null;
   onSubTabChange?: (sub: string) => void;
   onSaveCutoffPlan: (
-    slot: 1 | 2 | 3,
     maDot: string,
+    slot: 1 | 2 | 3,
+    tenPhuongAn: string,
     cutoffs: Record<string, number>,
-    ghiChu?: string
-  ) => Promise<void>;
+    ghiChu: string
+  ) => Promise<boolean>;
   onApproveCutoffPlan: (
     maDot: string,
     cutoffs: Record<string, number>,
-    planLabel: string,
-    approvedSlot?: 1 | 2 | 3,
-    stepUp?: StepUpAuthVerification
-  ) => Promise<void>;
+    soQD?: string
+  ) => Promise<{ ok: boolean; error?: string }>;
   onApplyScoreImport: (
     maDot: string,
     matchedRows: ReconciledMatchedRow[],
     fileName: string,
     checksumHex: string
-  ) => Promise<boolean>;
+  ) => Promise<{ ok: boolean; updatedCount: number; error?: string }>;
   onSelectPlanForApproval: (
     maDot: string,
     slot: 1 | 2 | 3,
-    cutoffs: Record<string, number>,
     planLabel: string,
-    maLanChay: string
-  ) => Promise<void>;
-  onMarkProposalPrinted: (maDot: string, proposalNumber: string) => Promise<void>;
+    cutoffs: Record<string, number>
+  ) => Promise<boolean>;
+  onMarkProposalPrinted: (maDot: string, proposalNumber: string) => Promise<boolean>;
   onRecordBqpDecision: (
     maDot: string,
     decisionNumber: string,
@@ -100,7 +103,7 @@ interface XetTuyenModuleProps {
   onConfirmPublishStep: (
     maDot: string,
     secondSignerCredentials?: { username: string; password: string }
-  ) => Promise<{ ok: boolean; error?: string }>;
+  ) => Promise<{ ok: boolean; error?: string; published?: boolean }>;
   onCreateSupplementalCall: (
     maDot: string,
     maHSList: string[],
@@ -152,8 +155,8 @@ export function XetTuyenModule({
   const [activeTab, setActiveTab] = useState<XetTuyenTab>(() => mapSubTab(requestedSubTab));
   const [selectedDot, setSelectedDot] = useState(db.DOTTS[0]?.MaDot ?? 'DOT2026');
   const [filterNganh, setFilterNganh] = useState(db.NGANH[0]?.MaNganh ?? 'CNTT');
-  const [filterVung, setFilterVung] = useState<VungTuyenSinh>('MienBac');
-  const [filterGioiTinh, setFilterGioiTinh] = useState<GioiTinh>('Nam');
+  const [filterVung, setFilterVung] = useState<VungTuyenSinh>('MB');
+  const [filterGioiTinh, setFilterGioiTinh] = useState<GioiTinh>('M');
 
   const [overrides, setOverrides] = useState<Record<string, number>>({});
   const [tieuChiPhuOrder, setTieuChiPhuOrder] = useState<TieBreakerCriterionKey[]>(
@@ -225,19 +228,25 @@ export function XetTuyenModule({
     [db.THISINH_CB]
   );
 
+  const diemXtMap = useMemo(
+    () => buildDiemXetTuyenMap(db.NGUYENVONG),
+    [db.NGUYENVONG]
+  );
+
+  const flaggedInDot = useMemo(
+    () =>
+      findFlaggedVerificationHosos(
+        db.HOSO,
+        db.HOSO.filter((h) => h.MaDot === selectedDot).map((h) => h.MaHS)
+      ),
+    [db.HOSO, selectedDot]
+  );
+
   const maLanChay = useMemo(() => generateRunId(selectedDot, runCounter), [selectedDot, runCounter]);
 
   const allSimRows = useMemo(
-    () =>
-      simulateCutoffScores(
-        db.CHITIEU,
-        db.HOSO,
-        db.THISINH_CB,
-        db.DIEMCHUAN,
-        selectedDot,
-        overrides
-      ),
-    [db.CHITIEU, db.DIEMCHUAN, db.HOSO, db.THISINH_CB, overrides, selectedDot]
+    () => simulateCutoffScores(db, selectedDot, overrides),
+    [db, overrides, selectedDot]
   );
 
   const activeChiTieu = useMemo(() => {
@@ -255,7 +264,8 @@ export function XetTuyenModule({
         MaNganh: filterNganh,
         MaVung: filterVung,
         GioiTinh: filterGioiTinh,
-        SoChiTieu: 0,
+        SoLuong: 0,
+        SoQD: '',
       }
     );
   }, [db.CHITIEU, filterGioiTinh, filterNganh, filterVung, selectedDot]);
@@ -850,8 +860,8 @@ export function XetTuyenModule({
               onChange={(e) => setFilterVung(e.target.value as VungTuyenSinh)}
               className={UI.select}
             >
-              <option value="MienBac">{LABELS_VUNG.MienBac}</option>
-              <option value="MienNam">{LABELS_VUNG.MienNam}</option>
+              <option value="MB">{LABELS_VUNG.MB}</option>
+              <option value="MN">{LABELS_VUNG.MN}</option>
             </select>
 
             <select
@@ -860,8 +870,8 @@ export function XetTuyenModule({
               onChange={(e) => setFilterGioiTinh(e.target.value as GioiTinh)}
               className={UI.select}
             >
-              <option value="Nam">{LABELS_GIOITINH.Nam}</option>
-              <option value="Nu">{LABELS_GIOITINH.Nu}</option>
+              <option value="M">{LABELS_GIOITINH.M}</option>
+              <option value="F">{LABELS_GIOITINH.F}</option>
             </select>
 
             <select
@@ -879,7 +889,7 @@ export function XetTuyenModule({
 
             <div className="ml-auto flex items-center gap-3 text-[13px] font-mono text-[#374151] tabular-nums">
               <span>
-                Chỉ tiêu: <strong className="text-[#1F2937]">{activeChiTieu.SoChiTieu}</strong>
+                Chỉ tiêu: <strong className="text-[#1F2937]">{activeChiTieu.SoLuong}</strong>
               </span>
               <span>
                 Trúng tuyển:{' '}
@@ -890,6 +900,12 @@ export function XetTuyenModule({
               </span>
             </div>
           </div>
+
+          {flaggedInDot.length > 0 && (
+            <div className="px-3.5 py-2 rounded-[6px] bg-[#FEF3C7] border border-[#FCD34D] text-[13px] text-[#92400E]">
+              Đang có <strong className="font-mono">{flaggedInDot.length}</strong> hồ sơ gắn cờ chờ kiểm tra ({flaggedInDot.map((h) => h.MaHS).join(', ')}). Công bố trúng tuyển (CN3.5) sẽ bị chặn cho tới khi hoàn tất xác minh.
+            </div>
+          )}
 
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
             {/* LEFT: Candidate Ranking Table */}
@@ -938,7 +954,7 @@ export function XetTuyenModule({
                                 {cand.MaHS}
                               </td>
                               <td className="py-2 px-3 text-[#1F2937] max-w-[170px] truncate">
-                                {scoreOnlyMode ? cand.ToHop : cand.HoTen}
+                                {scoreOnlyMode ? cand.MaToHop : cand.HoTen}
                               </td>
                               <td className={`py-2 px-3 text-[#374151] ${UI.numCell}`}>
                                 {cand.diemToan.toFixed(2)}
@@ -1056,7 +1072,13 @@ export function XetTuyenModule({
                     type="button"
                     disabled={!permissions.canRunCutoffSimulation || isLocked}
                     onClick={() =>
-                      void onSaveCutoffPlan(selectedSlot, selectedDot, currentCutoffsMap)
+                      void onSaveCutoffPlan(
+                        selectedDot,
+                        selectedSlot,
+                        `Phương án ${selectedSlot}`,
+                        currentCutoffsMap,
+                        `Lưu từ ${maLanChay}`
+                      )
                     }
                     className={UI.btnSecondary}
                   >
@@ -1110,9 +1132,8 @@ export function XetTuyenModule({
                               void onSelectPlanForApproval(
                                 selectedDot,
                                 slot,
-                                plan.cutoffs,
                                 `PA ${slot}`,
-                                maLanChay
+                                plan.cutoffs
                               )
                             }
                             className={`${UI.btnPrimary} justify-center w-full`}
@@ -1363,7 +1384,7 @@ export function XetTuyenModule({
                           </td>
                           <td className="py-2 px-3">{h.MaNganh}</td>
                           <td className={`py-2 px-3 font-semibold ${UI.numCell}`}>
-                            {h.DiemXetTuyen.toFixed(2)}
+                            {(diemXtMap.get(h.MaHS) ?? 0).toFixed(2)}
                           </td>
                           <td className={`py-2 px-3 text-[#4B5563] ${UI.numCell}`}>
                             {formatDateVN(h.NgayNhan)}
@@ -1515,7 +1536,7 @@ export function XetTuyenModule({
                         <td className="border border-black p-1.5">{LABELS_VUNG[r.MaVung]}</td>
                         <td className="border border-black p-1.5">{LABELS_GIOITINH[r.GioiTinh]}</td>
                         <td className="border border-black p-1.5 text-right font-mono">
-                          {r.SoChiTieu}
+                          {r.SoLuong}
                         </td>
                         <td className="border border-black p-1.5 text-right font-mono font-bold">
                           {r.DiemChuanDeXuat.toFixed(2)}
@@ -1556,13 +1577,11 @@ export function XetTuyenModule({
           setConfirmApproveOpen(false);
           setPendingStepUpAction({
             summary: `Phê duyệt điểm chuẩn đợt ${selectedDot} (${maLanChay})`,
-            run: async (verification) => {
+            run: async () => {
               await onApproveCutoffPlan(
                 selectedDot,
                 currentCutoffsMap,
-                `PA ${selectedSlot} (${maLanChay})`,
-                selectedSlot,
-                verification
+                bqpNumberInput || '186/QĐ-BQP'
               );
             },
           });

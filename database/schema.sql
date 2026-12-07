@@ -1,0 +1,1221 @@
+﻿/* =====================================================================
+   TUYENSINH_MTA - CSDL SQL Server cho "He thong quan ly tiep nhan va
+   theo doi ho so tuyen sinh - Hoc vien Ky thuat Quan su" (BTL HTTT quan ly)
+
+   Phien ban luoc do : 3          Yeu cau : SQL Server 2016 tro len
+   Noi dung          : 39 bang Phu luc B cua quyen + 26 bang bo sung
+                       (Prompt 11 / 11b) = 65 bang; 3 thu tuc; 1 ham;
+                       trigger chi-ghi-them / chong xoa; 2 view DSS; vai tro mau.
+
+   LUU Y
+   - Chi dung du lieu gia lap. Khong nap du lieu that/mat cua quan doi.
+   - Cot *_MaHoa (VARBINARY): ung dung ma hoa AES-256-GCM. Cot *_Bam
+     (CHAR(64)): HMAC-SHA256. Khoa nam ngoai CSDL (HSM / kho khoa); o ban
+     mau, khoa nam trong ung dung.
+   - MaKiemTra (CHAR(64), SHA-256) cua cac bang nghiep vu do ung dung hoac
+     thu tuc tinh. MaBam cua NHATKY tinh theo dung cong thuc trong
+     sp_GhiNhatKy (xem ghi chu o do).
+   - Tep luu UTF-8 co BOM. Chay bang SSMS hoac: sqlcmd -f 65001 -i <tep>
+   - Cac "ghi chu" ben duoi la tieng Viet khong dau de tranh loi ma hoa
+     khi mo bang cong cu cu.
+   ===================================================================== */
+
+USE master;
+GO
+IF DB_ID(N'TUYENSINH_MTA') IS NULL
+    CREATE DATABASE TUYENSINH_MTA COLLATE Vietnamese_CI_AS;
+GO
+USE TUYENSINH_MTA;
+GO
+
+/* =====================================================================
+   1. BAO MAT (tao truoc vi cac bang khac tham chieu NGUOIDUNG)
+   ===================================================================== */
+CREATE TABLE dbo.NHOMND (
+    MaNhom   SMALLINT      NOT NULL CONSTRAINT PK_NHOMND PRIMARY KEY,
+    TenNhom  NVARCHAR(100) NOT NULL CONSTRAINT UQ_NHOMND_Ten UNIQUE,
+    MoTa     NVARCHAR(200) NULL
+);
+GO
+CREATE TABLE dbo.NGUOIDUNG (
+    MaND         INT           IDENTITY(1,1) NOT NULL CONSTRAINT PK_NGUOIDUNG PRIMARY KEY,
+    TenDangNhap  VARCHAR(50)   NOT NULL CONSTRAINT UQ_NGUOIDUNG_TDN UNIQUE,
+    MatKhauHash  VARCHAR(255)  NOT NULL,                     -- PBKDF2 co muoi
+    HoTen        NVARCHAR(100) NOT NULL,
+    MaNhom       SMALLINT      NOT NULL CONSTRAINT FK_NGUOIDUNG_NHOM REFERENCES dbo.NHOMND(MaNhom),
+    MaChungThu   VARCHAR(100)  NULL,
+    HieuLucTu    DATE          NOT NULL,
+    HieuLucDen   DATE          NOT NULL,
+    SoLanSai     TINYINT       NOT NULL CONSTRAINT DF_NGUOIDUNG_SLS DEFAULT 0,
+    KhoaDen      DATETIME2(0)  NULL,                         -- khoa tam khi SoLanSai >= 5
+    TrangThai    BIT           NOT NULL CONSTRAINT DF_NGUOIDUNG_TT DEFAULT 1,  -- 1 hoat dong, 0 khoa
+    CONSTRAINT CK_NGUOIDUNG_HieuLuc CHECK (HieuLucDen >= HieuLucTu)
+);
+GO
+CREATE TABLE dbo.CHUCNANG (
+    MaCN     VARCHAR(10)   NOT NULL CONSTRAINT PK_CHUCNANG PRIMARY KEY,
+    TenCN    NVARCHAR(100) NOT NULL,
+    MaCNCha  VARCHAR(10)   NULL CONSTRAINT FK_CHUCNANG_Cha REFERENCES dbo.CHUCNANG(MaCN)
+);
+GO
+CREATE TABLE dbo.PHANQUYEN (
+    MaNhom    SMALLINT    NOT NULL CONSTRAINT FK_PHANQUYEN_NHOM REFERENCES dbo.NHOMND(MaNhom),
+    MaCN      VARCHAR(10) NOT NULL CONSTRAINT FK_PHANQUYEN_CN   REFERENCES dbo.CHUCNANG(MaCN),
+    QuyenC    BIT NOT NULL CONSTRAINT DF_PQ_C DEFAULT 0,
+    QuyenE    BIT NOT NULL CONSTRAINT DF_PQ_E DEFAULT 0,
+    QuyenR    BIT NOT NULL CONSTRAINT DF_PQ_R DEFAULT 0,
+    QuyenD    BIT NOT NULL CONSTRAINT DF_PQ_D DEFAULT 0,   -- luon 0 voi bang nghiep vu
+    QuyenRun  BIT NOT NULL CONSTRAINT DF_PQ_Run DEFAULT 0,
+    CONSTRAINT PK_PHANQUYEN PRIMARY KEY (MaNhom, MaCN)
+);
+GO
+
+/* =====================================================================
+   2. DANH MUC
+   ===================================================================== */
+CREATE TABLE dbo.NGANH (
+    MaNganh        VARCHAR(10)   NOT NULL CONSTRAINT PK_NGANH PRIMARY KEY,
+    TenNganh       NVARCHAR(150) NOT NULL,
+    BacDaoTao      VARCHAR(2)    NOT NULL CONSTRAINT CK_NGANH_Bac CHECK (BacDaoTao IN ('DH','CD')),
+    GioiTinhTuyen  CHAR(1)       NOT NULL CONSTRAINT CK_NGANH_GT  CHECK (GioiTinhTuyen IN ('M','F','A')),
+    LoaiSKToiThieu TINYINT       NOT NULL CONSTRAINT CK_NGANH_SK  CHECK (LoaiSKToiThieu BETWEEN 1 AND 6),
+    DieuKienRieng  NVARCHAR(500) NULL
+);
+GO
+CREATE TABLE dbo.MONTHI (
+    MaMon  VARCHAR(5)   NOT NULL CONSTRAINT PK_MONTHI PRIMARY KEY,
+    TenMon NVARCHAR(50) NOT NULL
+);
+GO
+CREATE TABLE dbo.TOHOP (
+    MaToHop  CHAR(3)       NOT NULL CONSTRAINT PK_TOHOP PRIMARY KEY,
+    TenToHop NVARCHAR(100) NOT NULL
+);
+GO
+-- Moi to hop dung 3 mon: kiem tra o tang ung dung (khong the rang buoc bang khoa).
+CREATE TABLE dbo.TOHOP_MON (
+    MaToHop CHAR(3)     NOT NULL CONSTRAINT FK_TOHOPMON_TH  REFERENCES dbo.TOHOP(MaToHop),
+    MaMon   VARCHAR(5)  NOT NULL CONSTRAINT FK_TOHOPMON_MON REFERENCES dbo.MONTHI(MaMon),
+    CONSTRAINT PK_TOHOP_MON PRIMARY KEY (MaToHop, MaMon)
+);
+GO
+CREATE TABLE dbo.NGANH_TOHOP (
+    MaNganh VARCHAR(10) NOT NULL CONSTRAINT FK_NGANHTH_NGANH REFERENCES dbo.NGANH(MaNganh),
+    MaToHop CHAR(3)     NOT NULL CONSTRAINT FK_NGANHTH_TH    REFERENCES dbo.TOHOP(MaToHop),
+    CONSTRAINT PK_NGANH_TOHOP PRIMARY KEY (MaNganh, MaToHop)
+);
+GO
+CREATE TABLE dbo.VUNG (
+    MaVung  CHAR(2)      NOT NULL CONSTRAINT PK_VUNG PRIMARY KEY,
+    TenVung NVARCHAR(50) NOT NULL
+);
+GO
+CREATE TABLE dbo.TINH (
+    MaTinh  CHAR(2)      NOT NULL CONSTRAINT PK_TINH PRIMARY KEY,
+    TenTinh NVARCHAR(50) NOT NULL,
+    MaVung  CHAR(2)      NOT NULL CONSTRAINT FK_TINH_VUNG REFERENCES dbo.VUNG(MaVung)
+);
+GO
+CREATE TABLE dbo.DONVI_ST (
+    MaDV     VARCHAR(10)   NOT NULL CONSTRAINT PK_DONVI_ST PRIMARY KEY,
+    TenDV    NVARCHAR(150) NOT NULL,
+    LoaiDV   VARCHAR(10)   NOT NULL CONSTRAINT CK_DONVIST_Loai CHECK (LoaiDV IN ('TINH','DONVI')),
+    MaTinh   CHAR(2)       NOT NULL CONSTRAINT FK_DONVIST_TINH REFERENCES dbo.TINH(MaTinh),
+    DiaChi   NVARCHAR(200) NULL,
+    DienThoai VARCHAR(15)  NULL
+);
+GO
+CREATE TABLE dbo.DOITUONG_UT (
+    MaDT   VARCHAR(5)    NOT NULL CONSTRAINT PK_DOITUONG_UT PRIMARY KEY,
+    TenDT  NVARCHAR(100) NOT NULL,
+    DiemUT DECIMAL(3,2)  NOT NULL CONSTRAINT CK_DTUT_Diem CHECK (DiemUT >= 0)
+);
+GO
+-- Luu y: MaKV 'KV2-NT' dai 6 ky tu nen dung VARCHAR(6) (quyen ghi C(5) la sai).
+CREATE TABLE dbo.KHUVUC_UT (
+    MaKV   VARCHAR(6)   NOT NULL CONSTRAINT PK_KHUVUC_UT PRIMARY KEY,
+    TenKV  NVARCHAR(50) NOT NULL,
+    DiemUT DECIMAL(3,2) NOT NULL CONSTRAINT CK_KVUT_Diem CHECK (DiemUT >= 0)
+);
+GO
+CREATE TABLE dbo.LOAIGIAYTO (
+    MaLoaiGT  VARCHAR(5)    NOT NULL CONSTRAINT PK_LOAIGIAYTO PRIMARY KEY,
+    TenLoaiGT NVARCHAR(100) NOT NULL,
+    BatBuoc   BIT           NOT NULL
+);
+GO
+CREATE TABLE dbo.DOTTS (
+    MaDot       VARCHAR(10) NOT NULL CONSTRAINT PK_DOTTS PRIMARY KEY,
+    NamTS       SMALLINT    NOT NULL,
+    NgayBatDau  DATE        NOT NULL,
+    NgayKetThuc DATE        NOT NULL,
+    TrangThai   VARCHAR(10) NOT NULL CONSTRAINT CK_DOTTS_TT CHECK (TrangThai IN ('MO','KHOA')),
+    CONSTRAINT CK_DOTTS_Ngay CHECK (NgayKetThuc >= NgayBatDau)
+);
+GO
+-- Danh muc trang thai (HOSO.TrangThai va bang chuyen trang thai tham chieu vao day).
+-- KHOI_TAO la trang thai gia truoc khi nhan ho so (dong dau cua Bang 4.11).
+CREATE TABLE dbo.DM_TRANGTHAI (
+    MaTT            VARCHAR(20)  NOT NULL CONSTRAINT PK_DM_TRANGTHAI PRIMARY KEY,
+    DoiTuong        VARCHAR(10)  NOT NULL CONSTRAINT DF_DMTT_DT DEFAULT 'HOSO',
+    TenTT           NVARCHAR(60) NOT NULL,
+    MauHienThi      VARCHAR(7)   NOT NULL,                    -- #RRGGBB
+    LaTrangThaiCuoi BIT          NOT NULL CONSTRAINT DF_DMTT_Cuoi DEFAULT 0
+);
+GO
+CREATE TABLE dbo.CHUYEN_TRANGTHAI_HOPLE (
+    TuTrangThai  VARCHAR(20) NOT NULL CONSTRAINT FK_CTT_Tu  REFERENCES dbo.DM_TRANGTHAI(MaTT),
+    DenTrangThai VARCHAR(20) NOT NULL CONSTRAINT FK_CTT_Den REFERENCES dbo.DM_TRANGTHAI(MaTT),
+    ChucNang     VARCHAR(10) NOT NULL CONSTRAINT FK_CTT_CN  REFERENCES dbo.CHUCNANG(MaCN),
+    CONSTRAINT PK_CHUYEN_TRANGTHAI_HOPLE PRIMARY KEY (TuTrangThai, DenTrangThai)
+);
+GO
+CREATE TABLE dbo.THAMSO (
+    TenThamSo VARCHAR(40)   NOT NULL CONSTRAINT PK_THAMSO PRIMARY KEY,
+    GiaTri    DECIMAL(10,2) NOT NULL,
+    NamApDung SMALLINT      NULL,
+    MoTa      NVARCHAR(200) NULL
+);
+GO
+CREATE TABLE dbo.DONVI_QLHV (
+    MaDVQL      VARCHAR(10)   NOT NULL CONSTRAINT PK_DONVI_QLHV PRIMARY KEY,
+    TenDVQL     NVARCHAR(100) NOT NULL,
+    Cap         VARCHAR(10)   NOT NULL CONSTRAINT CK_DVQL_Cap CHECK (Cap IN ('HE','TIEUDOAN','DAIDOI')),
+    MaDVQLCha   VARCHAR(10)   NULL CONSTRAINT FK_DVQL_Cha REFERENCES dbo.DONVI_QLHV(MaDVQL)
+);
+GO
+
+/* =====================================================================
+   3. CHI TIEU, KE HOACH
+   ===================================================================== */
+CREATE TABLE dbo.CHITIEU (
+    MaDot     VARCHAR(10) NOT NULL CONSTRAINT FK_CHITIEU_DOT   REFERENCES dbo.DOTTS(MaDot),
+    MaNganh   VARCHAR(10) NOT NULL CONSTRAINT FK_CHITIEU_NGANH REFERENCES dbo.NGANH(MaNganh),
+    MaVung    CHAR(2)     NOT NULL CONSTRAINT FK_CHITIEU_VUNG  REFERENCES dbo.VUNG(MaVung),
+    GioiTinh  CHAR(1)     NOT NULL CONSTRAINT CK_CHITIEU_GT CHECK (GioiTinh IN ('M','F')),
+    SoLuong   SMALLINT    NOT NULL CONSTRAINT CK_CHITIEU_SL CHECK (SoLuong > 0),
+    SoQD      VARCHAR(30) NOT NULL,
+    CONSTRAINT PK_CHITIEU PRIMARY KEY (MaDot, MaNganh, MaVung, GioiTinh)
+);
+GO
+CREATE TABLE dbo.KEHOACH_MOC (
+    MaDot            VARCHAR(10)   NOT NULL CONSTRAINT FK_KHMOC_DOT REFERENCES dbo.DOTTS(MaDot),
+    MaMoc            VARCHAR(10)   NOT NULL,
+    TenMoc           NVARCHAR(100) NOT NULL,
+    NgayKeHoach      DATE          NOT NULL,
+    SoLuongKeHoach   INT           NULL CONSTRAINT CK_KHMOC_SL CHECK (SoLuongKeHoach >= 0),
+    BoPhanPhuTrach   NVARCHAR(100) NULL,
+    CONSTRAINT PK_KEHOACH_MOC PRIMARY KEY (MaDot, MaMoc)
+);
+GO
+CREATE TABLE dbo.KEHOACH_TIEPNHAN (
+    MaDot         VARCHAR(10) NOT NULL CONSTRAINT FK_KHTN_DOT REFERENCES dbo.DOTTS(MaDot),
+    MaDV          VARCHAR(10) NOT NULL CONSTRAINT FK_KHTN_DV  REFERENCES dbo.DONVI_ST(MaDV),
+    SoHoSoDuKien  SMALLINT    NOT NULL CONSTRAINT CK_KHTN_SL CHECK (SoHoSoDuKien >= 0),
+    HanGui        DATE        NOT NULL,
+    CONSTRAINT PK_KEHOACH_TIEPNHAN PRIMARY KEY (MaDot, MaDV)
+);
+GO
+CREATE TABLE dbo.TIEUCHI_PHU (
+    MaNganh     VARCHAR(10)  NOT NULL CONSTRAINT FK_TCP_NGANH REFERENCES dbo.NGANH(MaNganh),
+    ThuTu       TINYINT      NOT NULL,
+    TenTC       NVARCHAR(100) NOT NULL,
+    CotSoSanh   VARCHAR(50)  NOT NULL,
+    ChieuSapXep VARCHAR(4)   NOT NULL CONSTRAINT CK_TCP_Chieu CHECK (ChieuSapXep IN ('ASC','DESC')),
+    CONSTRAINT PK_TIEUCHI_PHU PRIMARY KEY (MaNganh, ThuTu)
+);
+GO
+CREATE TABLE dbo.LICHSU_NHAPHOC (
+    NamTS     SMALLINT    NOT NULL,
+    MaNganh   VARCHAR(10) NOT NULL CONSTRAINT FK_LSNH_NGANH REFERENCES dbo.NGANH(MaNganh),
+    MaVung    CHAR(2)     NOT NULL CONSTRAINT FK_LSNH_VUNG  REFERENCES dbo.VUNG(MaVung),
+    GioiTinh  CHAR(1)     NOT NULL CONSTRAINT CK_LSNH_GT CHECK (GioiTinh IN ('M','F')),
+    ChiTieu   SMALLINT    NOT NULL,
+    SoNhapHoc SMALLINT    NOT NULL,
+    CONSTRAINT PK_LICHSU_NHAPHOC PRIMARY KEY (NamTS, MaNganh, MaVung, GioiTinh)
+);
+GO
+
+/* =====================================================================
+   4. THI SINH
+   ===================================================================== */
+CREATE TABLE dbo.THISINH_CB (
+    MaTS        BIGINT       IDENTITY(1,1) NOT NULL CONSTRAINT PK_THISINH_CB PRIMARY KEY,
+    HoTen       NVARCHAR(100) NOT NULL,
+    NgaySinh    DATE         NOT NULL,
+    GioiTinh    CHAR(1)      NOT NULL CONSTRAINT CK_TSCB_GT CHECK (GioiTinh IN ('M','F')),
+    MaTinh      CHAR(2)      NOT NULL CONSTRAINT FK_TSCB_TINH REFERENCES dbo.TINH(MaTinh),
+    MaDT        VARCHAR(5)   NULL CONSTRAINT FK_TSCB_DT REFERENCES dbo.DOITUONG_UT(MaDT),
+    MaKV        VARCHAR(6)   NOT NULL CONSTRAINT FK_TSCB_KV REFERENCES dbo.KHUVUC_UT(MaKV),
+    LaQuanNhan  BIT          NOT NULL CONSTRAINT DF_TSCB_QN DEFAULT 0,
+    DaAnDanh    BIT          NOT NULL CONSTRAINT DF_TSCB_AD DEFAULT 0,
+    NgayAnDanh  DATE         NULL
+);
+GO
+CREATE TABLE dbo.THISINH_BM (
+    MaTS               BIGINT        NOT NULL CONSTRAINT PK_THISINH_BM PRIMARY KEY
+                                     CONSTRAINT FK_TSBM_TS REFERENCES dbo.THISINH_CB(MaTS),
+    SoCCCD_MaHoa       VARBINARY(256) NOT NULL,
+    SoCCCD_Bam         CHAR(64)      NOT NULL CONSTRAINT UQ_TSBM_CCCD UNIQUE,   -- HMAC, kiem tra trung
+    DiaChi_MaHoa       VARBINARY(512) NULL,
+    SoDienThoai_MaHoa  VARBINARY(128) NULL,
+    Email_MaHoa        VARBINARY(256) NULL,
+    SoDienThoai_Bam    CHAR(64)      NULL,                                      -- HMAC, dau hieu ISR-I03
+    DanToc             NVARCHAR(30)  NULL
+);
+GO
+CREATE TABLE dbo.DIEMTHI (
+    MaTS   BIGINT      NOT NULL CONSTRAINT FK_DIEMTHI_TS  REFERENCES dbo.THISINH_CB(MaTS),
+    MaMon  VARCHAR(5)  NOT NULL CONSTRAINT FK_DIEMTHI_MON REFERENCES dbo.MONTHI(MaMon),
+    NamThi SMALLINT    NOT NULL,
+    Diem   DECIMAL(4,2) NOT NULL CONSTRAINT CK_DIEMTHI_D CHECK (Diem BETWEEN 0 AND 10),
+    CONSTRAINT PK_DIEMTHI PRIMARY KEY (MaTS, MaMon, NamThi)
+);
+GO
+CREATE TABLE dbo.DIEMHOCBA (
+    MaTS   BIGINT      NOT NULL CONSTRAINT FK_DHB_TS  REFERENCES dbo.THISINH_CB(MaTS),
+    MaMon  VARCHAR(5)  NOT NULL CONSTRAINT FK_DHB_MON REFERENCES dbo.MONTHI(MaMon),
+    Diem   DECIMAL(4,2) NOT NULL CONSTRAINT CK_DHB_D CHECK (Diem BETWEEN 0 AND 10),
+    CONSTRAINT PK_DIEMHOCBA PRIMARY KEY (MaTS, MaMon)
+);
+GO
+CREATE TABLE dbo.DONGY_DULIEU (
+    MaTS             BIGINT      NOT NULL CONSTRAINT FK_DYDL_TS  REFERENCES dbo.THISINH_CB(MaTS),
+    MaDot            VARCHAR(10) NOT NULL CONSTRAINT FK_DYDL_DOT REFERENCES dbo.DOTTS(MaDot),
+    NgayDongY        DATETIME2(0) NOT NULL,
+    PhienBanThongBao VARCHAR(20) NOT NULL,
+    CONSTRAINT PK_DONGY_DULIEU PRIMARY KEY (MaTS, MaDot)
+);
+GO
+
+/* =====================================================================
+   5. TIEP NHAN HO SO
+   ===================================================================== */
+CREATE TABLE dbo.CONGVAN (
+    MaDV               VARCHAR(10)  NOT NULL CONSTRAINT FK_CV_DV  REFERENCES dbo.DONVI_ST(MaDV),
+    SoCongVan          VARCHAR(30)  NOT NULL,
+    MaDot              VARCHAR(10)  NOT NULL CONSTRAINT FK_CV_DOT REFERENCES dbo.DOTTS(MaDot),
+    NgayCongVan        DATE         NOT NULL,
+    SoHoSoGhiTrongCV   SMALLINT     NOT NULL CONSTRAINT CK_CV_SL CHECK (SoHoSoGhiTrongCV >= 0),
+    MaBamTep           CHAR(64)     NULL,
+    KetQuaKiemChuKy    VARCHAR(10)  NULL CONSTRAINT CK_CV_KQ CHECK (KetQuaKiemChuKy IN ('DAT','LOI')),
+    NguoiNhap          INT          NOT NULL CONSTRAINT FK_CV_ND REFERENCES dbo.NGUOIDUNG(MaND),
+    ThoiGianNhap       DATETIME2(0) NOT NULL CONSTRAINT DF_CV_TG DEFAULT SYSDATETIME(),
+    CONSTRAINT PK_CONGVAN PRIMARY KEY (MaDV, SoCongVan)
+);
+GO
+CREATE TABLE dbo.HOSO (
+    MaHS        VARCHAR(12)  NOT NULL CONSTRAINT PK_HOSO PRIMARY KEY
+                             CONSTRAINT CK_HOSO_MaHS CHECK (MaHS LIKE 'HS[0-9][0-9]-[0-9][0-9][0-9][0-9]'),
+    MaTS        BIGINT       NOT NULL CONSTRAINT FK_HOSO_TS  REFERENCES dbo.THISINH_CB(MaTS),
+    MaDot       VARCHAR(10)  NOT NULL CONSTRAINT FK_HOSO_DOT REFERENCES dbo.DOTTS(MaDot),
+    MaDV        VARCHAR(10)  NOT NULL CONSTRAINT FK_HOSO_DV  REFERENCES dbo.DONVI_ST(MaDV),
+    MaNganh     VARCHAR(10)  NOT NULL,
+    MaToHop     CHAR(3)      NOT NULL,
+    SoCongVan   VARCHAR(30)  NOT NULL,
+    NgayNhan    DATE         NOT NULL,
+    KQLyLich    VARCHAR(10)  NULL CONSTRAINT CK_HOSO_KQLL CHECK (KQLyLich IN ('DAT','KHONG_DAT')),
+    PhanLoaiSK  TINYINT      NULL CONSTRAINT CK_HOSO_PLSK CHECK (PhanLoaiSK BETWEEN 1 AND 6),
+    KQSucKhoe   VARCHAR(10)  NULL CONSTRAINT CK_HOSO_KQSK CHECK (KQSucKhoe IN ('DAT','KHONG_DAT')),
+    TrangThai   VARCHAR(20)  NOT NULL CONSTRAINT DF_HOSO_TT DEFAULT 'DA_NHAN'
+                             CONSTRAINT FK_HOSO_TT REFERENCES dbo.DM_TRANGTHAI(MaTT),
+    DiemRuiRo   DECIMAL(5,2) NULL CONSTRAINT CK_HOSO_RR CHECK (DiemRuiRo BETWEEN 0 AND 1),
+    DangXacMinh BIT          NOT NULL CONSTRAINT DF_HOSO_XM DEFAULT 0,
+    NgayKhoa    DATETIME2(0) NULL,
+    NguoiTao    INT          NOT NULL CONSTRAINT FK_HOSO_NT REFERENCES dbo.NGUOIDUNG(MaND),
+    NgayTao     DATETIME2(0) NOT NULL CONSTRAINT DF_HOSO_NgT DEFAULT SYSDATETIME(),
+    NguoiSua    INT          NULL CONSTRAINT FK_HOSO_NS REFERENCES dbo.NGUOIDUNG(MaND),
+    NgaySua     DATETIME2(0) NULL,
+    MaKiemTra   CHAR(64)     NOT NULL,
+    CONSTRAINT UQ_HOSO_TS_DOT UNIQUE (MaTS, MaDot),
+    CONSTRAINT FK_HOSO_NGANH_TOHOP FOREIGN KEY (MaNganh, MaToHop) REFERENCES dbo.NGANH_TOHOP(MaNganh, MaToHop),
+    CONSTRAINT FK_HOSO_CONGVAN FOREIGN KEY (MaDV, SoCongVan) REFERENCES dbo.CONGVAN(MaDV, SoCongVan)
+);
+GO
+CREATE TABLE dbo.HOSO_GIAYTO (
+    MaHS      VARCHAR(12)  NOT NULL CONSTRAINT FK_HSGT_HS REFERENCES dbo.HOSO(MaHS),
+    MaLoaiGT  VARCHAR(5)   NOT NULL CONSTRAINT FK_HSGT_LGT REFERENCES dbo.LOAIGIAYTO(MaLoaiGT),
+    SoBan     TINYINT      NOT NULL CONSTRAINT CK_HSGT_SB CHECK (SoBan >= 0),
+    BanGoc    BIT          NOT NULL,
+    TinhTrang NVARCHAR(50) NULL,                                -- tinh trang, vi tri luu tu
+    CONSTRAINT PK_HOSO_GIAYTO PRIMARY KEY (MaHS, MaLoaiGT)
+);
+GO
+-- Tep scan: CSDL chi luu duong dan va ma bam (dung cho dau hieu ISR-I02).
+CREATE TABLE dbo.HOSO_TEP (
+    MaHS        VARCHAR(12)  NOT NULL,
+    MaLoaiGT    VARCHAR(5)   NOT NULL,
+    DuongDan    VARCHAR(260) NOT NULL,
+    MaBamTep    CHAR(64)     NOT NULL,
+    NgayTep     DATETIME2(0) NOT NULL,
+    NgaySuaTep  DATETIME2(0) NULL,
+    CONSTRAINT PK_HOSO_TEP PRIMARY KEY (MaHS, MaLoaiGT),
+    CONSTRAINT FK_HSTEP_GT FOREIGN KEY (MaHS, MaLoaiGT) REFERENCES dbo.HOSO_GIAYTO(MaHS, MaLoaiGT)
+);
+GO
+-- Chi cho ghi them (xem trigger TR_THEODOI_HS_ChiGhiThem).
+-- NguoiThucHien tham chieu NGUOIDUNG; MaND = 0 la tai khoan "He thong".
+CREATE TABLE dbo.THEODOI_HS (
+    MaTD          BIGINT        IDENTITY(1,1) NOT NULL CONSTRAINT PK_THEODOI_HS PRIMARY KEY,
+    MaHS          VARCHAR(12)   NOT NULL CONSTRAINT FK_THEODOI_HS REFERENCES dbo.HOSO(MaHS),
+    ThoiDiem      DATETIME2(3)  NOT NULL CONSTRAINT DF_THEODOI_TD DEFAULT SYSDATETIME(),
+    TrangThaiCu   VARCHAR(20)   NULL,
+    TrangThaiMoi  VARCHAR(20)   NOT NULL,
+    NguoiThucHien INT           NOT NULL CONSTRAINT FK_THEODOI_ND REFERENCES dbo.NGUOIDUNG(MaND),
+    GhiChu        NVARCHAR(300) NULL
+);
+GO
+CREATE TABLE dbo.BIENNHAN (
+    MaBN       BIGINT       IDENTITY(1,1) NOT NULL CONSTRAINT PK_BIENNHAN PRIMARY KEY,
+    MaDV       VARCHAR(10)  NOT NULL,
+    SoCongVan  VARCHAR(30)  NOT NULL,
+    NgayLap    DATE         NOT NULL,
+    SoNhan     SMALLINT     NOT NULL CONSTRAINT CK_BN_SN CHECK (SoNhan >= 0),
+    SoThieu    SMALLINT     NOT NULL CONSTRAINT CK_BN_ST CHECK (SoThieu >= 0),
+    NguoiLap   INT          NOT NULL CONSTRAINT FK_BN_ND REFERENCES dbo.NGUOIDUNG(MaND),
+    CONSTRAINT FK_BN_CONGVAN FOREIGN KEY (MaDV, SoCongVan) REFERENCES dbo.CONGVAN(MaDV, SoCongVan)
+);
+GO
+CREATE TABLE dbo.PHIEU_BOSUNG (
+    MaPhieu    BIGINT       IDENTITY(1,1) NOT NULL CONSTRAINT PK_PHIEU_BOSUNG PRIMARY KEY,
+    MaHS       VARCHAR(12)  NOT NULL CONSTRAINT FK_PBS_HS REFERENCES dbo.HOSO(MaHS),
+    NgayLap    DATE         NOT NULL,
+    HanBoSung  DATE         NOT NULL,                      -- DSS2 lay han o day
+    NguoiLap   INT          NOT NULL CONSTRAINT FK_PBS_ND REFERENCES dbo.NGUOIDUNG(MaND),
+    TrangThai  VARCHAR(5)   NOT NULL CONSTRAINT DF_PBS_TT DEFAULT 'MO'
+                            CONSTRAINT CK_PBS_TT CHECK (TrangThai IN ('MO','DONG')),
+    CONSTRAINT CK_PBS_Han CHECK (HanBoSung >= NgayLap)
+);
+GO
+CREATE TABLE dbo.PHIEU_BOSUNG_CT (
+    MaPhieu   BIGINT      NOT NULL CONSTRAINT FK_PBSCT_PHIEU REFERENCES dbo.PHIEU_BOSUNG(MaPhieu),
+    MaLoaiGT  VARCHAR(5)  NOT NULL CONSTRAINT FK_PBSCT_LGT   REFERENCES dbo.LOAIGIAYTO(MaLoaiGT),
+    DaBoSung  BIT         NOT NULL CONSTRAINT DF_PBSCT_DBS DEFAULT 0,
+    CONSTRAINT PK_PHIEU_BOSUNG_CT PRIMARY KEY (MaPhieu, MaLoaiGT)
+);
+GO
+
+/* =====================================================================
+   6. NHAP TEP DIEM / NGUYEN VONG (bang tam cua CN3.1, CN3.2)
+   ===================================================================== */
+CREATE TABLE dbo.NHAPTEP (
+    MaTep          BIGINT        IDENTITY(1,1) NOT NULL CONSTRAINT PK_NHAPTEP PRIMARY KEY,
+    LoaiTep        VARCHAR(12)   NOT NULL CONSTRAINT CK_NHAPTEP_Loai CHECK (LoaiTep IN ('DS_SOTUYEN','DIEM')),
+    TenTep         NVARCHAR(200) NOT NULL,
+    SoDong         INT           NOT NULL,
+    MaBamTep       CHAR(64)      NOT NULL,
+    KetQuaKiemTra  VARCHAR(5)    NOT NULL CONSTRAINT CK_NHAPTEP_KQ CHECK (KetQuaKiemTra IN ('DAT','LOI')),
+    ChiTietLoi     NVARCHAR(1000) NULL,
+    NguoiNhap      INT           NOT NULL CONSTRAINT FK_NHAPTEP_ND REFERENCES dbo.NGUOIDUNG(MaND),
+    ThoiGian       DATETIME2(0)  NOT NULL CONSTRAINT DF_NHAPTEP_TG DEFAULT SYSDATETIME()
+);
+GO
+CREATE TABLE dbo.TAM_DIEM (
+    MaTep       BIGINT       NOT NULL CONSTRAINT FK_TAMDIEM_TEP REFERENCES dbo.NHAPTEP(MaTep),
+    STT         INT          NOT NULL,
+    SoCCCD_Bam  CHAR(64)     NOT NULL,
+    MaMon       VARCHAR(5)   NOT NULL,
+    NamThi      SMALLINT     NOT NULL,
+    Diem        DECIMAL(4,2) NOT NULL,
+    CONSTRAINT PK_TAM_DIEM PRIMARY KEY (MaTep, STT)
+);
+GO
+CREATE TABLE dbo.TAM_NGUYENVONG (
+    MaTep           BIGINT      NOT NULL CONSTRAINT FK_TAMNV_TEP REFERENCES dbo.NHAPTEP(MaTep),
+    STT             INT         NOT NULL,
+    SoCCCD_Bam      CHAR(64)    NOT NULL,
+    ThuTu           TINYINT     NOT NULL,
+    MaNganh         VARCHAR(10) NOT NULL,
+    MaToHop         CHAR(3)     NOT NULL,
+    KetQuaDoiChieu  VARCHAR(15) NOT NULL CONSTRAINT DF_TAMNV_KQ DEFAULT 'CHUA'
+        CONSTRAINT CK_TAMNV_KQ CHECK (KetQuaDoiChieu IN
+            ('CHUA','HOP_LE','CHUA_SOTUYEN','CHUA_HOP_LE','LECH_NGANH','KHONG_DAT_NV')),
+    CONSTRAINT PK_TAM_NGUYENVONG PRIMARY KEY (MaTep, STT)
+);
+GO
+
+/* =====================================================================
+   7. XET TUYEN
+   ===================================================================== */
+CREATE TABLE dbo.NGUYENVONG (
+    MaHS         VARCHAR(12)  NOT NULL CONSTRAINT FK_NV_HS REFERENCES dbo.HOSO(MaHS),
+    ThuTu        TINYINT      NOT NULL CONSTRAINT CK_NV_TT CHECK (ThuTu >= 1),
+    MaNganh      VARCHAR(10)  NOT NULL,
+    MaToHop      CHAR(3)      NOT NULL,
+    DiemXetTuyen DECIMAL(5,2) NULL CONSTRAINT CK_NV_DXT CHECK (DiemXetTuyen >= 0),
+    KetQua       VARCHAR(20)  NULL CONSTRAINT CK_NV_KQ CHECK (KetQua IN ('TRUNG_TUYEN','DU_BI','KHONG')),
+    NguoiTao     INT          NOT NULL CONSTRAINT FK_NV_NT REFERENCES dbo.NGUOIDUNG(MaND),
+    NgayTao      DATETIME2(0) NOT NULL CONSTRAINT DF_NV_NgT DEFAULT SYSDATETIME(),
+    NguoiSua     INT          NULL CONSTRAINT FK_NV_NS REFERENCES dbo.NGUOIDUNG(MaND),
+    NgaySua      DATETIME2(0) NULL,
+    MaKiemTra    CHAR(64)     NOT NULL,
+    CONSTRAINT PK_NGUYENVONG PRIMARY KEY (MaHS, ThuTu),
+    CONSTRAINT FK_NV_NGANH_TOHOP FOREIGN KEY (MaNganh, MaToHop) REFERENCES dbo.NGANH_TOHOP(MaNganh, MaToHop)
+);
+GO
+-- Toi da 3 phuong an / dot (SoPA 1..3).
+CREATE TABLE dbo.PHUONGAN_XT (
+    MaPA       INT          IDENTITY(1,1) NOT NULL CONSTRAINT PK_PHUONGAN_XT PRIMARY KEY,
+    MaDot      VARCHAR(10)  NOT NULL CONSTRAINT FK_PAXT_DOT REFERENCES dbo.DOTTS(MaDot),
+    SoPA       TINYINT      NOT NULL CONSTRAINT CK_PAXT_SoPA CHECK (SoPA BETWEEN 1 AND 3),
+    TenPA      NVARCHAR(100) NOT NULL,
+    NgayChay   DATETIME2(0) NOT NULL CONSTRAINT DF_PAXT_NC DEFAULT SYSDATETIME(),
+    NguoiChay  INT          NOT NULL CONSTRAINT FK_PAXT_ND REFERENCES dbo.NGUOIDUNG(MaND),
+    TrangThai  VARCHAR(10)  NOT NULL CONSTRAINT DF_PAXT_TT DEFAULT 'NHAP'
+                            CONSTRAINT CK_PAXT_TT CHECK (TrangThai IN ('NHAP','DA_CHON')),
+    CONSTRAINT UQ_PAXT_Dot_So UNIQUE (MaDot, SoPA)
+);
+GO
+CREATE TABLE dbo.PHUONGAN_DIEMCHUAN (
+    MaPA          INT          NOT NULL CONSTRAINT FK_PADC_PA REFERENCES dbo.PHUONGAN_XT(MaPA),
+    MaNganh       VARCHAR(10)  NOT NULL CONSTRAINT FK_PADC_NGANH REFERENCES dbo.NGANH(MaNganh),
+    MaVung        CHAR(2)      NOT NULL CONSTRAINT FK_PADC_VUNG REFERENCES dbo.VUNG(MaVung),
+    GioiTinh      CHAR(1)      NOT NULL CONSTRAINT CK_PADC_GT CHECK (GioiTinh IN ('M','F')),
+    Diem          DECIMAL(5,2) NOT NULL,
+    TieuChiPhu    NVARCHAR(200) NULL,
+    SoTrungTuyen  SMALLINT     NOT NULL,
+    SoDuBi        SMALLINT     NOT NULL,
+    SoCaBangDiem  SMALLINT     NOT NULL CONSTRAINT DF_PADC_BD DEFAULT 0,
+    CanHDTS       BIT          NOT NULL CONSTRAINT DF_PADC_HD DEFAULT 0,
+    CONSTRAINT PK_PHUONGAN_DIEMCHUAN PRIMARY KEY (MaPA, MaNganh, MaVung, GioiTinh)
+);
+GO
+CREATE TABLE dbo.PHUONGAN_KETQUA (
+    MaPA           INT         NOT NULL CONSTRAINT FK_PAKQ_PA REFERENCES dbo.PHUONGAN_XT(MaPA),
+    MaHS           VARCHAR(12) NOT NULL CONSTRAINT FK_PAKQ_HS REFERENCES dbo.HOSO(MaHS),
+    ThuTu          TINYINT     NOT NULL,
+    KetQuaDuKien   VARCHAR(20) NOT NULL CONSTRAINT CK_PAKQ_KQ CHECK (KetQuaDuKien IN ('TRUNG_TUYEN','DU_BI','KHONG')),
+    LaCaBangDiem   BIT         NOT NULL CONSTRAINT DF_PAKQ_BD DEFAULT 0,
+    CONSTRAINT PK_PHUONGAN_KETQUA PRIMARY KEY (MaPA, MaHS)
+);
+GO
+CREATE TABLE dbo.QUYETDINH_BANGDIEM (
+    MaPA       INT          NOT NULL,
+    MaHS       VARCHAR(12)  NOT NULL,
+    QuyetDinh  VARCHAR(20)  NOT NULL CONSTRAINT CK_QDBD_QD CHECK (QuyetDinh IN ('TRUNG_TUYEN','DU_BI','KHONG')),
+    NguoiQuyet INT          NOT NULL CONSTRAINT FK_QDBD_ND REFERENCES dbo.NGUOIDUNG(MaND),
+    NgayQuyet  DATETIME2(0) NOT NULL CONSTRAINT DF_QDBD_NQ DEFAULT SYSDATETIME(),
+    LyDo       NVARCHAR(300) NULL,
+    CONSTRAINT PK_QUYETDINH_BANGDIEM PRIMARY KEY (MaPA, MaHS),
+    CONSTRAINT FK_QDBD_PAKQ FOREIGN KEY (MaPA, MaHS) REFERENCES dbo.PHUONGAN_KETQUA(MaPA, MaHS)
+);
+GO
+-- Diem chuan chinh thuc / du kien cua nhom chi tieu.
+-- TrangThai: DU_KIEN -> DA_DE_NGHI (HDTS de nghi) -> DA_DUYET (co SoQD cua BQP).
+CREATE TABLE dbo.DIEMCHUAN (
+    MaDot       VARCHAR(10)  NOT NULL,
+    MaNganh     VARCHAR(10)  NOT NULL,
+    MaVung      CHAR(2)      NOT NULL,
+    GioiTinh    CHAR(1)      NOT NULL,
+    Diem        DECIMAL(5,2) NOT NULL CONSTRAINT CK_DC_Diem CHECK (Diem BETWEEN 0 AND 33),
+    TieuChiPhu  NVARCHAR(200) NULL,
+    SoQD        VARCHAR(30)  NULL,
+    TrangThai   VARCHAR(12)  NOT NULL CONSTRAINT DF_DC_TT DEFAULT 'DU_KIEN'
+                CONSTRAINT CK_DC_TT CHECK (TrangThai IN ('DU_KIEN','DA_DE_NGHI','DA_DUYET')),
+    NguoiTao    INT          NOT NULL CONSTRAINT FK_DC_NT REFERENCES dbo.NGUOIDUNG(MaND),
+    NgayTao     DATETIME2(0) NOT NULL CONSTRAINT DF_DC_NgT DEFAULT SYSDATETIME(),
+    NguoiSua    INT          NULL CONSTRAINT FK_DC_NS REFERENCES dbo.NGUOIDUNG(MaND),
+    NgaySua     DATETIME2(0) NULL,
+    MaKiemTra   CHAR(64)     NOT NULL,
+    CONSTRAINT PK_DIEMCHUAN PRIMARY KEY (MaDot, MaNganh, MaVung, GioiTinh),
+    CONSTRAINT FK_DC_CHITIEU FOREIGN KEY (MaDot, MaNganh, MaVung, GioiTinh)
+        REFERENCES dbo.CHITIEU(MaDot, MaNganh, MaVung, GioiTinh),
+    CONSTRAINT CK_DC_SoQD CHECK (TrangThai <> 'DA_DUYET' OR SoQD IS NOT NULL)
+);
+GO
+
+/* =====================================================================
+   8. NHAP HOC
+   ===================================================================== */
+-- PhienBan (ROWVERSION) dung phat hien xung dot khi dong bo offline.
+CREATE TABLE dbo.NHAPHOC (
+    MaHS          VARCHAR(12)   NOT NULL CONSTRAINT PK_NHAPHOC PRIMARY KEY
+                                CONSTRAINT FK_NH_HS REFERENCES dbo.HOSO(MaHS),
+    NgayDen       DATETIME2(0)  NULL,
+    KQDoiChieu    VARCHAR(10)   NULL CONSTRAINT CK_NH_DC CHECK (KQDoiChieu IN ('DAT','THIEU')),
+    KQThamTra     VARCHAR(10)   NULL CONSTRAINT CK_NH_TT CHECK (KQThamTra IN ('DAT','KHONG_DAT')),
+    NguoiThamTra  INT           NULL CONSTRAINT FK_NH_NTT REFERENCES dbo.NGUOIDUNG(MaND),
+    NgayThamTra   DATETIME2(0)  NULL,
+    KQKham        VARCHAR(10)   NULL CONSTRAINT CK_NH_K CHECK (KQKham IN ('DAT','KHONG_DAT')),
+    NguoiKham     INT           NULL CONSTRAINT FK_NH_NK REFERENCES dbo.NGUOIDUNG(MaND),
+    NgayKham      DATETIME2(0)  NULL,
+    ThuTuTrung    TINYINT       NULL,
+    TrangThai     VARCHAR(20)   NOT NULL,
+    LyDo          NVARCHAR(300) NULL,
+    HanDen        DATE          NULL,
+    GiaHanDen     DATE          NULL,
+    LyDoGiaHan    NVARCHAR(300) NULL,
+    PhienBan      ROWVERSION    NOT NULL,
+    NguoiTao      INT           NOT NULL CONSTRAINT FK_NH_NT REFERENCES dbo.NGUOIDUNG(MaND),
+    NgayTao       DATETIME2(0)  NOT NULL CONSTRAINT DF_NH_NgT DEFAULT SYSDATETIME(),
+    NguoiSua      INT           NULL CONSTRAINT FK_NH_NS REFERENCES dbo.NGUOIDUNG(MaND),
+    NgaySua       DATETIME2(0)  NULL,
+    MaKiemTra     CHAR(64)      NOT NULL,
+    CONSTRAINT FK_NH_NV FOREIGN KEY (MaHS, ThuTuTrung) REFERENCES dbo.NGUYENVONG(MaHS, ThuTu),
+    CONSTRAINT CK_NH_LyDo CHECK (TrangThai <> 'KHONG_NHAP_HOC' OR LyDo IS NOT NULL),
+    CONSTRAINT CK_NH_GiaHan CHECK (GiaHanDen IS NULL OR HanDen IS NULL OR GiaHanDen >= HanDen)
+);
+GO
+CREATE TABLE dbo.GIAYBAO (
+    MaGB          INT          IDENTITY(1,1) NOT NULL CONSTRAINT PK_GIAYBAO PRIMARY KEY,
+    MaHS          VARCHAR(12)  NOT NULL,
+    NgayPhatHanh  DATE         NOT NULL,
+    MaQR          CHAR(64)     NOT NULL,                  -- HMAC noi dung giay bao, nhung trong ma QR
+    NguoiKy       INT          NOT NULL CONSTRAINT FK_GB_ND REFERENCES dbo.NGUOIDUNG(MaND),
+    TrangThai     VARCHAR(10)  NOT NULL CONSTRAINT DF_GB_TT DEFAULT 'HIEULUC'
+                               CONSTRAINT CK_GB_TT CHECK (TrangThai IN ('HIEULUC','HUY')),
+    CONSTRAINT UQ_GIAYBAO_HS UNIQUE (MaHS),
+    CONSTRAINT FK_GB_HS FOREIGN KEY (MaHS) REFERENCES dbo.HOSO(MaHS)
+);
+GO
+CREATE TABLE dbo.BANGIAO (
+    MaBG     INT         IDENTITY(1,1) NOT NULL CONSTRAINT PK_BANGIAO PRIMARY KEY,
+    MaHS     VARCHAR(12) NOT NULL CONSTRAINT FK_BG_HS REFERENCES dbo.HOSO(MaHS),
+    MaDVQL   VARCHAR(10) NOT NULL CONSTRAINT FK_BG_DVQL REFERENCES dbo.DONVI_QLHV(MaDVQL),
+    NgayBG   DATE        NOT NULL,
+    NguoiBG  INT         NOT NULL CONSTRAINT FK_BG_ND REFERENCES dbo.NGUOIDUNG(MaND)
+);
+GO
+CREATE TABLE dbo.DOTBOSUNG (
+    MaDotBS        INT         IDENTITY(1,1) NOT NULL CONSTRAINT PK_DOTBOSUNG PRIMARY KEY,
+    MaDot          VARCHAR(10) NOT NULL,
+    MaNganh        VARCHAR(10) NOT NULL,
+    MaVung         CHAR(2)     NOT NULL,
+    GioiTinh       CHAR(1)     NOT NULL,
+    NgayGoi        DATE        NOT NULL,
+    SoChiTieuTrong SMALLINT    NOT NULL CONSTRAINT CK_DBS_SL CHECK (SoChiTieuTrong >= 0),
+    HanDen         DATE        NOT NULL,
+    NguoiLap       INT         NOT NULL CONSTRAINT FK_DBS_ND REFERENCES dbo.NGUOIDUNG(MaND),
+    TrangThai      VARCHAR(10) NOT NULL CONSTRAINT DF_DBS_TT DEFAULT 'DE_XUAT'
+                               CONSTRAINT CK_DBS_TT CHECK (TrangThai IN ('DE_XUAT','DA_DUYET')),
+    CONSTRAINT FK_DBS_CHITIEU FOREIGN KEY (MaDot, MaNganh, MaVung, GioiTinh)
+        REFERENCES dbo.CHITIEU(MaDot, MaNganh, MaVung, GioiTinh)
+);
+GO
+CREATE TABLE dbo.DOTBOSUNG_CT (
+    MaDotBS  INT         NOT NULL CONSTRAINT FK_DBSCT_DBS REFERENCES dbo.DOTBOSUNG(MaDotBS),
+    MaHS     VARCHAR(12) NOT NULL CONSTRAINT FK_DBSCT_HS  REFERENCES dbo.HOSO(MaHS),
+    ThuTuGoi SMALLINT    NOT NULL,
+    CONSTRAINT PK_DOTBOSUNG_CT PRIMARY KEY (MaDotBS, MaHS)
+);
+GO
+
+/* =====================================================================
+   9. NHAT KY, YEU CAU THAY DOI, CONG BO, DONG BO OFFLINE
+   ===================================================================== */
+-- Chi cho ghi them. MaBam = SHA-256( noi dung || MaBam dong truoc ), xem sp_GhiNhatKy.
+CREATE TABLE dbo.NHATKY (
+    MaNK       BIGINT        IDENTITY(1,1) NOT NULL CONSTRAINT PK_NHATKY PRIMARY KEY,
+    MaND       INT           NOT NULL CONSTRAINT FK_NHATKY_ND REFERENCES dbo.NGUOIDUNG(MaND),
+    ThoiGian   DATETIME2(3)  NOT NULL CONSTRAINT DF_NHATKY_TG DEFAULT SYSDATETIME(),
+    HanhDong   VARCHAR(20)   NOT NULL,                  -- INSERT, UPDATE, LOGIN, VIEW, EXPORT...
+    TenBang    VARCHAR(50)   NULL,
+    MaBanGhi   VARCHAR(50)   NULL,
+    GiaTriCu   NVARCHAR(4000) NULL,                     -- da che du lieu nhay cam
+    GiaTriMoi  NVARCHAR(4000) NULL,
+    DiaChiIP   VARCHAR(45)   NOT NULL CONSTRAINT DF_NHATKY_IP DEFAULT '127.0.0.1',
+    MaBam      CHAR(64)      NOT NULL
+);
+GO
+-- Quy trinh hai nguoi: NguoiDuyet khac NguoiDeXuat.
+CREATE TABLE dbo.YEUCAU_THAYDOI (
+    MaYC         BIGINT        IDENTITY(1,1) NOT NULL CONSTRAINT PK_YEUCAU_THAYDOI PRIMARY KEY,
+    LoaiYC       VARCHAR(15)   NOT NULL CONSTRAINT DF_YC_Loai DEFAULT 'SUA_DULIEU'
+                 CONSTRAINT CK_YC_Loai CHECK (LoaiYC IN
+                    ('SUA_DULIEU','MO_KHOA','CONG_BO','DUYET_BOSUNG','XUAT_HANGLOAT')),
+    TenBang      VARCHAR(50)   NOT NULL,
+    MaBanGhi     VARCHAR(50)   NOT NULL,
+    GiaTriCu     NVARCHAR(4000) NULL,
+    GiaTriMoi    NVARCHAR(4000) NULL,
+    LyDo         NVARCHAR(500) NOT NULL,
+    CanCu        VARCHAR(50)   NULL,
+    NguoiDeXuat  INT           NOT NULL CONSTRAINT FK_YC_NDX REFERENCES dbo.NGUOIDUNG(MaND),
+    NguoiDuyet   INT           NULL CONSTRAINT FK_YC_NDD REFERENCES dbo.NGUOIDUNG(MaND),
+    NgayDeXuat   DATETIME2(0)  NOT NULL CONSTRAINT DF_YC_NDX DEFAULT SYSDATETIME(),
+    NgayDuyet    DATETIME2(0)  NULL,
+    TrangThai    VARCHAR(10)   NOT NULL CONSTRAINT DF_YC_TT DEFAULT 'CHO_DUYET'
+                 CONSTRAINT CK_YC_TT CHECK (TrangThai IN ('CHO_DUYET','DA_DUYET','TU_CHOI')),
+    CONSTRAINT CK_YC_HaiNguoi CHECK (NguoiDuyet IS NULL OR NguoiDuyet <> NguoiDeXuat)
+);
+GO
+-- Ban sao chi doc o vung DMZ cho cong tra cuu.
+CREATE TABLE dbo.KQ_CONGBO (
+    MaHS      VARCHAR(12)   NOT NULL CONSTRAINT PK_KQ_CONGBO PRIMARY KEY,
+    HoTenChe  NVARCHAR(100) NOT NULL,
+    KetQua    VARCHAR(20)   NOT NULL
+);
+GO
+CREATE TABLE dbo.THAOTAC_DONGBO (
+    MaThaoTac      VARCHAR(40)    NOT NULL CONSTRAINT PK_THAOTAC_DONGBO PRIMARY KEY,   -- ma duy nhat, gui lai khong sinh trung
+    MaND           INT            NOT NULL CONSTRAINT FK_TTDB_ND REFERENCES dbo.NGUOIDUNG(MaND),
+    MaMay          VARCHAR(30)    NOT NULL,
+    ThoiGianTao    DATETIME2(3)   NOT NULL,
+    TenBang        VARCHAR(50)    NOT NULL,
+    MaBanGhi       VARCHAR(50)    NOT NULL,
+    LoaiThaoTac    VARCHAR(10)    NOT NULL CONSTRAINT CK_TTDB_Loai CHECK (LoaiThaoTac IN ('INSERT','UPDATE')),
+    NoiDung_MaHoa  VARBINARY(MAX) NOT NULL,
+    PhienBanGoc    BINARY(8)      NULL,                -- gia tri ROWVERSION luc doc ban goc
+    TrangThai      VARCHAR(15)    NOT NULL CONSTRAINT DF_TTDB_TT DEFAULT 'CHO'
+                   CONSTRAINT CK_TTDB_TT CHECK (TrangThai IN ('CHO','DA_DONGBO','XUNG_DOT','BO_QUA_TRUNG')),
+    ThoiGianDongBo DATETIME2(3)   NULL,
+    GhiChu         NVARCHAR(300)  NULL
+);
+GO
+CREATE TABLE dbo.XUNGDOT_DONGBO (
+    MaXD          BIGINT         IDENTITY(1,1) NOT NULL CONSTRAINT PK_XUNGDOT_DONGBO PRIMARY KEY,
+    MaThaoTac     VARCHAR(40)    NOT NULL CONSTRAINT FK_XDDB_TT REFERENCES dbo.THAOTAC_DONGBO(MaThaoTac),
+    TenBang       VARCHAR(50)    NOT NULL,
+    MaBanGhi      VARCHAR(50)    NOT NULL,
+    GiaTriMay     NVARCHAR(4000) NULL,
+    GiaTriMayChu  NVARCHAR(4000) NULL,
+    LuaChon       VARCHAR(8)     NULL CONSTRAINT CK_XDDB_LC CHECK (LuaChon IN ('MAY','MAYCHU')),
+    NguoiChon     INT            NULL CONSTRAINT FK_XDDB_ND REFERENCES dbo.NGUOIDUNG(MaND),
+    ThoiGianChon  DATETIME2(3)   NULL
+);
+GO
+
+/* =====================================================================
+   10. ISR (muc 5.10): I tinh bao, R trinh sat; S dung CANHBAO
+   ===================================================================== */
+CREATE TABLE dbo.NGUONTIN (
+    MaNguon    SMALLINT      NOT NULL CONSTRAINT PK_NGUONTIN PRIMARY KEY,
+    LoaiNguon  VARCHAR(20)   NOT NULL CONSTRAINT CK_NGT_Loai CHECK (LoaiNguon IN
+                  ('HE_THONG','DUONG_DAY_NONG','DON_VI','CO_QUAN')),
+    TenNguon   NVARCHAR(100) NOT NULL,
+    DoTinCay   CHAR(1)       NOT NULL CONSTRAINT CK_NGT_DTC CHECK (DoTinCay IN ('A','B','C','D','E'))
+);
+GO
+CREATE TABLE dbo.TINBAO (
+    MaTin         BIGINT         IDENTITY(1,1) NOT NULL CONSTRAINT PK_TINBAO PRIMARY KEY,
+    MaNguon       SMALLINT       NOT NULL CONSTRAINT FK_TB_NGUON REFERENCES dbo.NGUONTIN(MaNguon),
+    ThoiDiem      DATETIME2(0)   NOT NULL,
+    NoiDung_MaHoa VARBINARY(2000) NOT NULL,
+    MaHS          VARCHAR(12)    NULL CONSTRAINT FK_TB_HS REFERENCES dbo.HOSO(MaHS),
+    MaDV          VARCHAR(10)    NULL CONSTRAINT FK_TB_DV REFERENCES dbo.DONVI_ST(MaDV),
+    MucDo         TINYINT        NOT NULL CONSTRAINT CK_TB_MD CHECK (MucDo BETWEEN 1 AND 3),
+    TrangThai     VARCHAR(15)    NOT NULL CONSTRAINT DF_TB_TT DEFAULT 'MOI'
+                  CONSTRAINT CK_TB_TT CHECK (TrangThai IN ('MOI','DA_XU_LY','LUU')),
+    NguoiTiepNhan INT            NOT NULL CONSTRAINT FK_TB_ND REFERENCES dbo.NGUOIDUNG(MaND)
+);
+GO
+CREATE TABLE dbo.QUYTAC_DAUHIEU (
+    MaQT           VARCHAR(10)   NOT NULL CONSTRAINT PK_QUYTAC_DAUHIEU PRIMARY KEY,
+    TenQT          NVARCHAR(150) NOT NULL,
+    LoaiDauHieu    VARCHAR(10)   NOT NULL CONSTRAINT CK_QT_Loai CHECK (LoaiDauHieu IN ('HINH_ANH','TIN_HIEU','DO_LUONG')),
+    TrongSo        DECIMAL(3,2)  NOT NULL CONSTRAINT CK_QT_TS CHECK (TrongSo BETWEEN 0 AND 1),
+    NguongCanhBao  DECIMAL(8,2)  NULL,
+    HieuLuc        BIT           NOT NULL CONSTRAINT DF_QT_HL DEFAULT 1,
+    NguoiDuyet     INT           NOT NULL CONSTRAINT FK_QT_ND REFERENCES dbo.NGUOIDUNG(MaND)
+);
+GO
+CREATE TABLE dbo.DAUHIEU_NGHIVAN (
+    MaDH              BIGINT       IDENTITY(1,1) NOT NULL CONSTRAINT PK_DAUHIEU_NGHIVAN PRIMARY KEY,
+    MaHS              VARCHAR(12)  NULL CONSTRAINT FK_DH_HS  REFERENCES dbo.HOSO(MaHS),
+    MaDV              VARCHAR(10)  NULL CONSTRAINT FK_DH_DV  REFERENCES dbo.DONVI_ST(MaDV),
+    MaQT              VARCHAR(10)  NULL CONSTRAINT FK_DH_QT  REFERENCES dbo.QUYTAC_DAUHIEU(MaQT),
+    MaTin             BIGINT       NULL CONSTRAINT FK_DH_TIN REFERENCES dbo.TINBAO(MaTin),
+    ThoiDiemPhatHien  DATETIME2(0) NOT NULL,
+    GiaTriDo          DECIMAL(10,2) NULL,
+    TrangThai         VARCHAR(20)  NOT NULL CONSTRAINT DF_DH_TT DEFAULT 'MOI'
+                      CONSTRAINT CK_DH_TT CHECK (TrangThai IN ('MOI','DA_GIAO_TRINH_SAT','XAC_NHAN','LOAI_TRU')),
+    CONSTRAINT CK_DH_Nguon CHECK (MaQT IS NOT NULL OR MaTin IS NOT NULL)
+);
+GO
+-- NguoiDuyet de trong cho den khi duyet; khi co thi phai khac NguoiLap.
+CREATE TABLE dbo.BANTIN_TB (
+    MaBT          INT           IDENTITY(1,1) NOT NULL CONSTRAINT PK_BANTIN_TB PRIMARY KEY,
+    MaDot         VARCHAR(10)   NOT NULL CONSTRAINT FK_BT_DOT REFERENCES dbo.DOTTS(MaDot),
+    KyBaoCao      VARCHAR(20)   NOT NULL,
+    NgayLap       DATE          NOT NULL,
+    NoiDungTomTat NVARCHAR(4000) NOT NULL,
+    DoMat         VARCHAR(10)   NOT NULL CONSTRAINT CK_BT_Mat CHECK (DoMat IN ('MAT','NOI_BO')),
+    NguoiLap      INT           NOT NULL CONSTRAINT FK_BT_NL REFERENCES dbo.NGUOIDUNG(MaND),
+    NguoiDuyet    INT           NULL CONSTRAINT FK_BT_ND REFERENCES dbo.NGUOIDUNG(MaND),
+    CONSTRAINT CK_BT_HaiNguoi CHECK (NguoiDuyet IS NULL OR NguoiDuyet <> NguoiLap)
+);
+GO
+CREATE TABLE dbo.NHIEMVU_TS (
+    MaNVTS          INT           IDENTITY(1,1) NOT NULL CONSTRAINT PK_NHIEMVU_TS PRIMARY KEY,
+    LoaiNV          VARCHAR(10)   NOT NULL CONSTRAINT CK_NV_Loai CHECK (LoaiNV IN ('HO_SO','KY_THUAT')),
+    MaHS            VARCHAR(12)   NULL CONSTRAINT FK_NVTS_HS REFERENCES dbo.HOSO(MaHS),
+    MucTieuKyThuat  NVARCHAR(200) NULL,
+    MaDH            BIGINT        NULL CONSTRAINT FK_NVTS_DH REFERENCES dbo.DAUHIEU_NGHIVAN(MaDH),
+    NoiDungYeuCau   NVARCHAR(1000) NOT NULL,
+    NguoiGiao       INT           NOT NULL CONSTRAINT FK_NVTS_NG REFERENCES dbo.NGUOIDUNG(MaND),
+    NguoiThucHien   INT           NOT NULL CONSTRAINT FK_NVTS_NTH REFERENCES dbo.NGUOIDUNG(MaND),
+    HanHoanThanh    DATE          NOT NULL,
+    TrangThai       VARCHAR(15)   NOT NULL CONSTRAINT DF_NVTS_TT DEFAULT 'GIAO'
+                    CONSTRAINT CK_NVTS_TT CHECK (TrangThai IN ('GIAO','DANG_LAM','XONG','HUY')),
+    CONSTRAINT CK_NVTS_HaiNguoi CHECK (NguoiThucHien <> NguoiGiao),
+    CONSTRAINT CK_NVTS_MucTieu CHECK ((LoaiNV = 'HO_SO' AND MaHS IS NOT NULL) OR LoaiNV = 'KY_THUAT')
+);
+GO
+CREATE TABLE dbo.KETQUA_TS (
+    MaKQ          INT           IDENTITY(1,1) NOT NULL CONSTRAINT PK_KETQUA_TS PRIMARY KEY,
+    MaNVTS        INT           NOT NULL CONSTRAINT FK_KQTS_NV REFERENCES dbo.NHIEMVU_TS(MaNVTS),
+    NgayThucHien  DATE          NOT NULL,
+    PhuongPhap    NVARCHAR(200) NOT NULL,
+    KetLuan       VARCHAR(10)   NOT NULL CONSTRAINT CK_KQTS_KL CHECK (KetLuan IN ('XAC_NHAN','LOAI_TRU','CHUA_RO')),
+    ChiTiet_MaHoa VARBINARY(4000) NULL,
+    TepMinhChung  VARCHAR(260)  NULL,
+    MaBam         CHAR(64)      NOT NULL
+);
+GO
+-- S - Giam sat: luu canh bao (DSS1, DSS2, bat thuong NHATKY, chuoi bam dut...).
+CREATE TABLE dbo.CANHBAO (
+    MaCB           BIGINT        IDENTITY(1,1) NOT NULL CONSTRAINT PK_CANHBAO PRIMARY KEY,
+    ThoiGian       DATETIME2(0)  NOT NULL CONSTRAINT DF_CB_TG DEFAULT SYSDATETIME(),
+    MaQT           VARCHAR(10)   NULL CONSTRAINT FK_CB_QT REFERENCES dbo.QUYTAC_DAUHIEU(MaQT),
+    LoaiCB         VARCHAR(20)   NOT NULL,
+    DoiTuong       NVARCHAR(100) NOT NULL,
+    NoiDung        NVARCHAR(500) NOT NULL,
+    MucDo          TINYINT       NOT NULL CONSTRAINT CK_CB_MD CHECK (MucDo BETWEEN 1 AND 3),
+    TrangThaiXuLy  VARCHAR(10)   NOT NULL CONSTRAINT DF_CB_TT DEFAULT 'MOI'
+                   CONSTRAINT CK_CB_TT CHECK (TrangThaiXuLy IN ('MOI','DA_NHAN','DA_XU_LY')),
+    NguoiXuLy      INT           NULL CONSTRAINT FK_CB_ND REFERENCES dbo.NGUOIDUNG(MaND),
+    NgayXuLy       DATETIME2(0)  NULL
+);
+GO
+
+/* =====================================================================
+   11. CHI MUC
+   ===================================================================== */
+CREATE INDEX IX_HOSO_TrangThai   ON dbo.HOSO(MaDot, TrangThai) INCLUDE (MaDV, MaNganh, NgayNhan);
+CREATE INDEX IX_HOSO_MaTS        ON dbo.HOSO(MaTS);
+CREATE INDEX IX_HOSO_DV_Dot      ON dbo.HOSO(MaDV, MaDot);
+CREATE INDEX IX_THEODOI_HS_HS    ON dbo.THEODOI_HS(MaHS, ThoiDiem);
+CREATE INDEX IX_NGUYENVONG_NG    ON dbo.NGUYENVONG(MaNganh, MaToHop) INCLUDE (DiemXetTuyen, KetQua);
+CREATE INDEX IX_NHATKY_TG        ON dbo.NHATKY(ThoiGian) INCLUDE (MaND, HanhDong);
+CREATE INDEX IX_NHATKY_Bang      ON dbo.NHATKY(TenBang, MaBanGhi);
+CREATE INDEX IX_TSBM_SDT         ON dbo.THISINH_BM(SoDienThoai_Bam) WHERE SoDienThoai_Bam IS NOT NULL;
+CREATE INDEX IX_PBS_Han          ON dbo.PHIEU_BOSUNG(HanBoSung) WHERE TrangThai = 'MO';
+CREATE INDEX IX_DAUHIEU_HS       ON dbo.DAUHIEU_NGHIVAN(MaHS, TrangThai);
+CREATE INDEX IX_CANHBAO_TT       ON dbo.CANHBAO(TrangThaiXuLy, ThoiGian);
+CREATE INDEX IX_THAOTAC_TT       ON dbo.THAOTAC_DONGBO(TrangThai, ThoiGianTao);
+GO
+
+/* =====================================================================
+   12. DU LIEU THAM CHIEU (gia lap / mau - doi chieu quy che nam ap dung)
+   ===================================================================== */
+INSERT dbo.NHOMND (MaNhom, TenNhom, MoTa) VALUES
+ (1, N'Phòng Đào tạo',     N'Danh mục, chỉ tiêu, đợt, kế hoạch'),
+ (2, N'Tổ tiếp nhận',      N'Ban Thư ký - tiếp nhận, kiểm tra, theo dõi hồ sơ'),
+ (3, N'Tổ xử lý điểm',     N'Ban Thư ký - điểm thi, nguyện vọng, mô phỏng điểm chuẩn'),
+ (4, N'Lãnh đạo HĐTS',     N'Xem toàn bộ, duyệt điểm chuẩn, xem DSS'),
+ (5, N'Ban Tiếp nhận',     N'Tiếp nhận nhập học, đối chiếu hồ sơ gốc'),
+ (6, N'Ban Khám',          N'Khám phúc tra sức khỏe'),
+ (7, N'Ban Thẩm tra',      N'Thẩm tra lý lịch'),
+ (8, N'Quản trị hệ thống', N'Người dùng, phân quyền, nhật ký; không đọc dữ liệu nghiệp vụ');
+GO
+-- Tai khoan he thong (MaND = 0): chu the cua thao tac tu dong, khong dang nhap duoc.
+SET IDENTITY_INSERT dbo.NGUOIDUNG ON;
+INSERT dbo.NGUOIDUNG (MaND, TenDangNhap, MatKhauHash, HoTen, MaNhom, HieuLucTu, HieuLucDen, TrangThai)
+VALUES (0, 'he_thong', '!KHONG_DANG_NHAP!', N'Hệ thống', 8, '2000-01-01', '2999-12-31', 0);
+SET IDENTITY_INSERT dbo.NGUOIDUNG OFF;
+GO
+INSERT dbo.VUNG (MaVung, TenVung) VALUES ('MB', N'Miền Bắc'), ('MN', N'Miền Nam');
+INSERT dbo.MONTHI (MaMon, TenMon) VALUES ('TOAN', N'Toán'), ('LY', N'Vật lý'), ('HOA', N'Hóa học'), ('ANH', N'Tiếng Anh');
+INSERT dbo.TOHOP (MaToHop, TenToHop) VALUES ('A00', N'Toán, Vật lý, Hóa học'), ('A01', N'Toán, Vật lý, Tiếng Anh');
+INSERT dbo.TOHOP_MON (MaToHop, MaMon) VALUES ('A00','TOAN'),('A00','LY'),('A00','HOA'),('A01','TOAN'),('A01','LY'),('A01','ANH');
+INSERT dbo.KHUVUC_UT (MaKV, TenKV, DiemUT) VALUES ('KV1', N'Khu vực 1', 0.75), ('KV2-NT', N'Khu vực 2 nông thôn', 0.50), ('KV2', N'Khu vực 2', 0.25), ('KV3', N'Khu vực 3', 0.00);
+GO
+-- Chuc nang: 20 chuc nang cua Bang 2.8 + 5 nhom cha (dung cho PHANQUYEN va CHUYEN_TRANGTHAI_HOPLE).
+INSERT dbo.CHUCNANG (MaCN, TenCN, MaCNCha) VALUES
+ ('CN1', N'Chuẩn bị tuyển sinh', NULL), ('CN2', N'Tiếp nhận hồ sơ sơ tuyển', NULL),
+ ('CN3', N'Theo dõi, xét tuyển', NULL),  ('CN4', N'Tiếp nhận nhập học', NULL),
+ ('CN5', N'Báo cáo, hỗ trợ ra quyết định', NULL);
+INSERT dbo.CHUCNANG (MaCN, TenCN, MaCNCha) VALUES
+ ('CN1.1', N'Cập nhật ngành, tổ hợp xét tuyển', 'CN1'),
+ ('CN1.2', N'Cập nhật chỉ tiêu tuyển sinh', 'CN1'),
+ ('CN1.3', N'Lập kế hoạch đợt tuyển sinh', 'CN1'),
+ ('CN2.1', N'Nhận danh sách, hồ sơ sơ tuyển', 'CN2'),
+ ('CN2.2', N'Kiểm tra hồ sơ', 'CN2'),
+ ('CN2.3', N'Cập nhật hồ sơ thí sinh', 'CN2'),
+ ('CN2.4', N'Thông báo bổ sung hồ sơ', 'CN2'),
+ ('CN3.1', N'Nhận điểm thi, nguyện vọng', 'CN3'),
+ ('CN3.2', N'Đối chiếu hồ sơ sơ tuyển', 'CN3'),
+ ('CN3.3', N'Tính điểm xét tuyển', 'CN3'),
+ ('CN3.4', N'Xác định điểm chuẩn, lập danh sách trúng tuyển', 'CN3'),
+ ('CN3.5', N'Công bố kết quả', 'CN3'),
+ ('CN4.1', N'Gửi giấy báo nhập học', 'CN4'),
+ ('CN4.2', N'Tiếp nhận, đối chiếu hồ sơ gốc', 'CN4'),
+ ('CN4.3', N'Cập nhật kết quả phúc tra', 'CN4'),
+ ('CN4.4', N'Xét tuyển bổ sung', 'CN4'),
+ ('CN4.5', N'Bàn giao hồ sơ học viên', 'CN4'),
+ ('CN5.1', N'Tra cứu trạng thái hồ sơ', 'CN5'),
+ ('CN5.2', N'Lập báo cáo theo mẫu', 'CN5'),
+ ('CN5.3', N'Thống kê, dự báo', 'CN5');
+GO
+-- Mau trang thai khop giao dien (chip mau).
+INSERT dbo.DM_TRANGTHAI (MaTT, DoiTuong, TenTT, MauHienThi, LaTrangThaiCuoi) VALUES
+ ('KHOI_TAO',         'HOSO', N'(Khởi tạo)',          '#9CA3AF', 0),
+ ('DA_NHAN',          'HOSO', N'Đã nhận',             '#6B7280', 0),
+ ('HOP_LE',           'HOSO', N'Hợp lệ',              '#2F6B45', 0),
+ ('CHO_BO_SUNG',      'HOSO', N'Chờ bổ sung',         '#B7791F', 0),
+ ('TRA_LAI',          'HOSO', N'Trả lại',             '#B91C1C', 1),
+ ('DU_DK_XET',        'HOSO', N'Đủ điều kiện xét',    '#1D4ED8', 0),
+ ('TRUNG_TUYEN',      'HOSO', N'Trúng tuyển',         '#14532D', 0),
+ ('DU_BI',            'HOSO', N'Dự bị',               '#6D28D9', 0),
+ ('KHONG_TRUNG_TUYEN','HOSO', N'Không trúng tuyển',   '#EF4444', 1),
+ ('CHO_PHUC_TRA',     'HOSO', N'Chờ phúc tra',        '#C2410C', 0),
+ ('DA_NHAP_HOC',      'HOSO', N'Đã nhập học',         '#1F3D2B', 1),
+ ('KHONG_NHAP_HOC',   'HOSO', N'Không nhập học',      '#7F1D1D', 1);
+GO
+-- Bang 4.11: cac cap chuyen trang thai hop le.
+INSERT dbo.CHUYEN_TRANGTHAI_HOPLE (TuTrangThai, DenTrangThai, ChucNang) VALUES
+ ('KHOI_TAO',     'DA_NHAN',           'CN2.1'),
+ ('DA_NHAN',      'HOP_LE',            'CN2.2'),
+ ('DA_NHAN',      'CHO_BO_SUNG',       'CN2.2'),
+ ('DA_NHAN',      'TRA_LAI',           'CN2.2'),
+ ('CHO_BO_SUNG',  'HOP_LE',            'CN2.4'),
+ ('CHO_BO_SUNG',  'TRA_LAI',           'CN2.4'),
+ ('HOP_LE',       'DU_DK_XET',         'CN3.2'),
+ ('DU_DK_XET',    'TRUNG_TUYEN',       'CN3.5'),
+ ('DU_DK_XET',    'DU_BI',             'CN3.5'),
+ ('DU_DK_XET',    'KHONG_TRUNG_TUYEN', 'CN3.5'),
+ ('DU_BI',        'TRUNG_TUYEN',       'CN4.4'),
+ ('TRUNG_TUYEN',  'CHO_PHUC_TRA',      'CN4.2'),
+ ('TRUNG_TUYEN',  'KHONG_NHAP_HOC',    'CN4.2'),
+ ('CHO_PHUC_TRA', 'DA_NHAP_HOC',       'CN4.3'),
+ ('CHO_PHUC_TRA', 'KHONG_NHAP_HOC',    'CN4.3');
+GO
+INSERT dbo.THAMSO (TenThamSo, GiaTri, NamApDung, MoTa) VALUES
+ ('NguongGiamUT',       22.50, 2026, N'Ngưỡng N trong công thức điểm ưu tiên (kiểm tra theo quy chế năm)'),
+ ('NgayQuaHanDaNhan',    3.00, 2026, N'Hồ sơ DA_NHAN quá số ngày này thì cảnh báo (DSS2)'),
+ ('DSS1Vang',          -10.00, 2026, N'Độ lệch (%) ≤ giá trị này: vàng'),
+ ('DSS1Do',            -25.00, 2026, N'Độ lệch (%) ≤ giá trị này: đỏ'),
+ ('DSS3Min',             1.50, 2026, N'Tỷ lệ nguồn tuyển tối thiểu (DSS3)'),
+ ('HeSoDuBi',            1.20, 2026, N'Hệ số dự phòng trong công thức dự bị (DSS5)'),
+ ('DuBaoTyLeDen',        0.85, 2026, N'Tỷ lệ dự báo đến nhập học p mặc định'),
+ ('SoPhuongAnToiDa',     3.00, 2026, N'Số phương án điểm chuẩn tối đa mỗi đợt'),
+ ('PhienHetHanPhut',    15.00, 2026, N'Phiên đăng nhập hết hạn sau số phút này'),
+ ('SoNamLuuTru',         2.00, 2026, N'Số năm lưu hồ sơ không trúng tuyển trước khi ẩn danh');
+GO
+
+/* =====================================================================
+   13. HAM VA THU TUC
+   ===================================================================== */
+-- Ma kiem tra toan ven cua mot ho so (SHA-256, hex 64 ky tu).
+CREATE FUNCTION dbo.fn_BamHoSo (@MaHS VARCHAR(12))
+RETURNS CHAR(64)
+AS
+BEGIN
+    RETURN (
+        SELECT CONVERT(CHAR(64), HASHBYTES('SHA2_256', CONCAT(
+                   MaHS, '|', MaTS, '|', MaDot, '|', MaDV, '|', MaNganh, '|', MaToHop, '|',
+                   SoCongVan, '|', CONVERT(VARCHAR(10), NgayNhan, 23), '|',
+                   ISNULL(KQLyLich, ''), '|', ISNULL(CONVERT(VARCHAR(3), PhanLoaiSK), ''), '|',
+                   ISNULL(KQSucKhoe, ''), '|', TrangThai, '|', CONVERT(VARCHAR(1), DangXacMinh))), 2)
+        FROM dbo.HOSO WHERE MaHS = @MaHS);
+END;
+GO
+
+/* Ghi nhat ky co chuoi bam.
+   MaBam = SHA2_256( CONCAT(MaND,'|',ThoiGian(kieu 121),'|',HanhDong,'|',TenBang,'|',MaBanGhi,'|',
+                            GiaTriCu,'|',GiaTriMoi,'|',DiaChiIP,'|',MaBam dong truoc) ), NULL -> '',
+   hex CHU HOA 64 ky tu. Dong dau tien dung MaBam dong truoc = 64 ky tu '0'.
+   Chuoi duoc bam la NVARCHAR (UTF-16LE); ung dung phai bam cung dinh dang neu tu tao MaBam. */
+CREATE PROCEDURE dbo.sp_GhiNhatKy
+    @MaND      INT,
+    @HanhDong  VARCHAR(20),
+    @TenBang   VARCHAR(50)    = NULL,
+    @MaBanGhi  VARCHAR(50)    = NULL,
+    @GiaTriCu  NVARCHAR(4000) = NULL,
+    @GiaTriMoi NVARCHAR(4000) = NULL,
+    @DiaChiIP  VARCHAR(45)    = '127.0.0.1'
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SET XACT_ABORT ON;
+    DECLARE @own BIT = CASE WHEN @@TRANCOUNT = 0 THEN 1 ELSE 0 END;
+    DECLARE @res INT, @prev CHAR(64), @now DATETIME2(3) = SYSDATETIME(), @bam CHAR(64);
+
+    IF @own = 1 BEGIN TRAN;
+    EXEC @res = sp_getapplock @Resource = N'NHATKY_CHUOI', @LockMode = 'Exclusive',
+                              @LockOwner = 'Transaction', @LockTimeout = 10000;
+    IF @res < 0 THROW 50020, N'Không khóa được chuỗi nhật ký (ghi tuần tự).', 1;
+
+    SELECT TOP (1) @prev = MaBam FROM dbo.NHATKY ORDER BY MaNK DESC;
+    SET @prev = ISNULL(@prev, REPLICATE('0', 64));
+
+    SET @bam = CONVERT(CHAR(64), HASHBYTES('SHA2_256', CONCAT(
+                   @MaND, N'|', CONVERT(VARCHAR(23), @now, 121), N'|', @HanhDong, N'|',
+                   ISNULL(@TenBang, N''), N'|', ISNULL(@MaBanGhi, N''), N'|',
+                   ISNULL(@GiaTriCu, N''), N'|', ISNULL(@GiaTriMoi, N''), N'|',
+                   @DiaChiIP, N'|', @prev)), 2);
+
+    INSERT dbo.NHATKY (MaND, ThoiGian, HanhDong, TenBang, MaBanGhi, GiaTriCu, GiaTriMoi, DiaChiIP, MaBam)
+    VALUES (@MaND, @now, @HanhDong, @TenBang, @MaBanGhi, @GiaTriCu, @GiaTriMoi, @DiaChiIP, @bam);
+
+    IF @own = 1 COMMIT;
+END;
+GO
+
+/* Kiem tra chuoi bam NHATKY: tra ve cac dong sai (rong = toan ven).
+   Neu nhat ky da duoc chuyen kho luu tru, truyen @MaBamNeo la MaBam dong cuoi cua phan da chuyen
+   va @TuMaNK la dong dau tien con lai. */
+CREATE PROCEDURE dbo.sp_KiemTraChuoiNhatKy
+    @TuMaNK    BIGINT   = NULL,
+    @MaBamNeo  CHAR(64) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    ;WITH a AS (
+        SELECT MaNK, MaND, ThoiGian, HanhDong, TenBang, MaBanGhi, GiaTriCu, GiaTriMoi, DiaChiIP, MaBam,
+               LAG(MaBam) OVER (ORDER BY MaNK) AS Truoc
+        FROM dbo.NHATKY
+        WHERE @TuMaNK IS NULL OR MaNK >= @TuMaNK
+    ), b AS (
+        SELECT MaNK, MaBam,
+               CONVERT(CHAR(64), HASHBYTES('SHA2_256', CONCAT(
+                   MaND, N'|', CONVERT(VARCHAR(23), ThoiGian, 121), N'|', HanhDong, N'|',
+                   ISNULL(TenBang, N''), N'|', ISNULL(MaBanGhi, N''), N'|',
+                   ISNULL(GiaTriCu, N''), N'|', ISNULL(GiaTriMoi, N''), N'|',
+                   DiaChiIP, N'|', ISNULL(Truoc, ISNULL(@MaBamNeo, REPLICATE('0', 64))))), 2) AS BamTinhLai
+        FROM a
+    )
+    SELECT MaNK AS DongBiLoi, MaBam AS BamDaLuu, BamTinhLai
+    FROM b
+    WHERE MaBam <> BamTinhLai
+    ORDER BY MaNK;
+END;
+GO
+
+/* Chuyen trang thai ho so: cua duy nhat de doi HOSO.TrangThai.
+   Kiem tra CHUYEN_TRANGTHAI_HOPLE, chan khi DangXacMinh = 1, ghi THEODOI_HS va NHATKY
+   trong mot giao dich. Khong goi long trong giao dich khac. */
+CREATE PROCEDURE dbo.sp_ChuyenTrangThai
+    @MaHS          VARCHAR(12),
+    @TrangThaiMoi  VARCHAR(20),
+    @MaND          INT,
+    @GhiChu        NVARCHAR(300) = NULL,
+    @DiaChiIP      VARCHAR(45)   = '127.0.0.1'
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SET XACT_ABORT ON;
+    DECLARE @cu VARCHAR(20), @xm BIT, @cn VARCHAR(10), @cuJson NVARCHAR(100), @moiJson NVARCHAR(100);
+
+    BEGIN TRAN;
+    SELECT @cu = TrangThai, @xm = DangXacMinh
+    FROM dbo.HOSO WITH (UPDLOCK, HOLDLOCK) WHERE MaHS = @MaHS;
+
+    IF @cu IS NULL
+    BEGIN
+        ROLLBACK;
+        THROW 50003, N'Hồ sơ không tồn tại.', 1;
+    END;
+
+    SELECT @cn = ChucNang FROM dbo.CHUYEN_TRANGTHAI_HOPLE
+    WHERE TuTrangThai = @cu AND DenTrangThai = @TrangThaiMoi;
+    IF @cn IS NULL
+    BEGIN
+        ROLLBACK;
+        THROW 50001, N'Chuyển trạng thái không hợp lệ.', 1;
+    END;
+
+    IF @xm = 1 AND @TrangThaiMoi IN ('TRUNG_TUYEN', 'CHO_PHUC_TRA', 'DA_NHAP_HOC')
+    BEGIN
+        ROLLBACK;
+        THROW 50002, N'Hồ sơ đang xác minh (ISR-R): chưa được công bố trúng tuyển hoặc xác nhận nhập học.', 1;
+    END;
+
+    UPDATE dbo.HOSO
+       SET TrangThai = @TrangThaiMoi, NguoiSua = @MaND, NgaySua = SYSDATETIME()
+     WHERE MaHS = @MaHS;
+    UPDATE dbo.HOSO SET MaKiemTra = dbo.fn_BamHoSo(@MaHS) WHERE MaHS = @MaHS;
+
+    INSERT dbo.THEODOI_HS (MaHS, TrangThaiCu, TrangThaiMoi, NguoiThucHien, GhiChu)
+    VALUES (@MaHS, @cu, @TrangThaiMoi, @MaND, @GhiChu);
+
+    SET @cuJson  = CONCAT(N'{"TrangThai":"', @cu, N'"}');
+    SET @moiJson = CONCAT(N'{"TrangThai":"', @TrangThaiMoi, N'"}');
+    EXEC dbo.sp_GhiNhatKy @MaND = @MaND, @HanhDong = 'UPDATE', @TenBang = 'HOSO', @MaBanGhi = @MaHS,
+                          @GiaTriCu = @cuJson, @GiaTriMoi = @moiJson, @DiaChiIP = @DiaChiIP;
+    COMMIT;
+END;
+GO
+
+/* An danh thi sinh het thoi han luu tru: moi ho so deu o trang thai khong trung tuyen/khong nhap hoc/tra lai
+   va dot da ket thuc truoc han. Giu *_Bam va thong ke; xoa ho ten va cac cot ma hoa. */
+CREATE PROCEDURE dbo.sp_AnDanhThiSinh
+    @MaND  INT,
+    @SoNam INT = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SET XACT_ABORT ON;
+    IF @SoNam IS NULL
+        SELECT @SoNam = CAST(GiaTri AS INT) FROM dbo.THAMSO WHERE TenThamSo = 'SoNamLuuTru';
+    DECLARE @han DATE = DATEADD(YEAR, -@SoNam, CAST(SYSDATETIME() AS DATE));
+    DECLARE @soLuong INT, @noiDung NVARCHAR(200);
+
+    BEGIN TRAN;
+    SELECT cb.MaTS INTO #ds
+    FROM dbo.THISINH_CB cb
+    WHERE cb.DaAnDanh = 0
+      AND EXISTS (SELECT 1 FROM dbo.HOSO h WHERE h.MaTS = cb.MaTS)
+      AND NOT EXISTS (SELECT 1 FROM dbo.HOSO h JOIN dbo.DOTTS d ON d.MaDot = h.MaDot
+                      WHERE h.MaTS = cb.MaTS
+                        AND (h.TrangThai NOT IN ('TRA_LAI','KHONG_TRUNG_TUYEN','KHONG_NHAP_HOC')
+                             OR d.NgayKetThuc > @han));
+    SET @soLuong = @@ROWCOUNT;
+
+    UPDATE bm
+       SET SoCCCD_MaHoa = 0x, DiaChi_MaHoa = NULL, SoDienThoai_MaHoa = NULL, Email_MaHoa = NULL, DanToc = NULL
+      FROM dbo.THISINH_BM bm JOIN #ds ON #ds.MaTS = bm.MaTS;
+    UPDATE cb
+       SET HoTen = N'***', DaAnDanh = 1, NgayAnDanh = CAST(SYSDATETIME() AS DATE)
+      FROM dbo.THISINH_CB cb JOIN #ds ON #ds.MaTS = cb.MaTS;
+
+    SET @noiDung = CONCAT(N'{"SoThiSinhAnDanh":', @soLuong, N',"SoNamLuuTru":', @SoNam, N'}');
+    EXEC dbo.sp_GhiNhatKy @MaND = @MaND, @HanhDong = 'UPDATE', @TenBang = 'THISINH_CB',
+                          @MaBanGhi = 'AN_DANH', @GiaTriMoi = @noiDung;
+    DROP TABLE #ds;
+    COMMIT;
+    SELECT @soLuong AS SoThiSinhAnDanh;
+END;
+GO
+
+/* =====================================================================
+   14. TRIGGER: chi-ghi-them va chong xoa vat ly
+   ===================================================================== */
+CREATE TRIGGER dbo.TR_NHATKY_ChiGhiThem ON dbo.NHATKY
+INSTEAD OF UPDATE, DELETE
+AS
+BEGIN
+    SET NOCOUNT ON;
+    THROW 50010, N'NHATKY chỉ cho ghi thêm, không sửa hoặc xóa.', 1;
+END;
+GO
+CREATE TRIGGER dbo.TR_THEODOI_HS_ChiGhiThem ON dbo.THEODOI_HS
+INSTEAD OF UPDATE, DELETE
+AS
+BEGIN
+    SET NOCOUNT ON;
+    THROW 50010, N'THEODOI_HS chỉ cho ghi thêm, không sửa hoặc xóa.', 1;
+END;
+GO
+CREATE TRIGGER dbo.TR_HOSO_KhongXoa ON dbo.HOSO
+INSTEAD OF DELETE
+AS
+BEGIN
+    SET NOCOUNT ON;
+    THROW 50011, N'Không xóa vật lý hồ sơ; hủy bằng trạng thái và ghi lịch sử.', 1;
+END;
+GO
+CREATE TRIGGER dbo.TR_THISINH_CB_KhongXoa ON dbo.THISINH_CB
+INSTEAD OF DELETE
+AS
+BEGIN
+    SET NOCOUNT ON;
+    THROW 50011, N'Không xóa vật lý thí sinh.', 1;
+END;
+GO
+CREATE TRIGGER dbo.TR_NGUYENVONG_KhongXoa ON dbo.NGUYENVONG
+INSTEAD OF DELETE
+AS
+BEGIN
+    SET NOCOUNT ON;
+    THROW 50011, N'Không xóa vật lý nguyện vọng.', 1;
+END;
+GO
+CREATE TRIGGER dbo.TR_NHAPHOC_KhongXoa ON dbo.NHAPHOC
+INSTEAD OF DELETE
+AS
+BEGIN
+    SET NOCOUNT ON;
+    THROW 50011, N'Không xóa vật lý bản ghi nhập học.', 1;
+END;
+GO
+CREATE TRIGGER dbo.TR_DIEMCHUAN_KhongXoa ON dbo.DIEMCHUAN
+INSTEAD OF DELETE
+AS
+BEGIN
+    SET NOCOUNT ON;
+    THROW 50011, N'Không xóa vật lý điểm chuẩn.', 1;
+END;
+GO
+
+/* =====================================================================
+   15. VIEW HO TRO RA QUYET DINH
+   ===================================================================== */
+-- DSS1: tien do tiep nhan, ke hoach vs thuc te.
+CREATE VIEW dbo.vw_DSS1_TienDo
+AS
+WITH a AS (
+    SELECT k.MaDot, k.MaDV, d.TenDV, k.SoHoSoDuKien AS KeHoach, COUNT(h.MaHS) AS ThucTe
+    FROM dbo.KEHOACH_TIEPNHAN k
+    JOIN dbo.DONVI_ST d ON d.MaDV = k.MaDV
+    LEFT JOIN dbo.HOSO h ON h.MaDot = k.MaDot AND h.MaDV = k.MaDV
+    GROUP BY k.MaDot, k.MaDV, d.TenDV, k.SoHoSoDuKien
+), b AS (
+    SELECT a.*, CASE WHEN KeHoach = 0 THEN NULL ELSE 100.0 * (ThucTe - KeHoach) / KeHoach END AS DoLech
+    FROM a
+)
+SELECT b.MaDot, b.MaDV, b.TenDV, b.KeHoach, b.ThucTe,
+       CAST(b.DoLech AS DECIMAL(6,1)) AS DoLechPhanTram,
+       CASE WHEN b.DoLech IS NULL THEN 'BINH_THUONG'
+            WHEN b.DoLech <= (SELECT GiaTri FROM dbo.THAMSO WHERE TenThamSo = 'DSS1Do')   THEN 'DO'
+            WHEN b.DoLech <= (SELECT GiaTri FROM dbo.THAMSO WHERE TenThamSo = 'DSS1Vang') THEN 'VANG'
+            ELSE 'BINH_THUONG' END AS MucCanhBao
+FROM b;
+GO
+-- DSS3: ty le nguon tuyen = so ho so du dieu kien xet / chi tieu theo nganh.
+CREATE VIEW dbo.vw_DSS3_NguonTuyen
+AS
+WITH ct AS (
+    SELECT MaDot, MaNganh, SUM(SoLuong) AS ChiTieu FROM dbo.CHITIEU GROUP BY MaDot, MaNganh
+), hs AS (
+    SELECT MaDot, MaNganh, COUNT(*) AS SoDuDK
+    FROM dbo.HOSO
+    WHERE TrangThai IN ('DU_DK_XET','TRUNG_TUYEN','DU_BI','KHONG_TRUNG_TUYEN',
+                        'CHO_PHUC_TRA','DA_NHAP_HOC','KHONG_NHAP_HOC')
+    GROUP BY MaDot, MaNganh
+)
+SELECT ct.MaDot, ct.MaNganh, ct.ChiTieu, ISNULL(hs.SoDuDK, 0) AS SoDuDK,
+       CAST(1.0 * ISNULL(hs.SoDuDK, 0) / ct.ChiTieu AS DECIMAL(6,2)) AS TyLeNguon,
+       CASE WHEN 1.0 * ISNULL(hs.SoDuDK, 0) / ct.ChiTieu < (SELECT GiaTri FROM dbo.THAMSO WHERE TenThamSo = 'DSS3Min')
+            THEN 'DO' ELSE 'BINH_THUONG' END AS MucCanhBao
+FROM ct LEFT JOIN hs ON hs.MaDot = ct.MaDot AND hs.MaNganh = ct.MaNganh;
+GO
+
+/* =====================================================================
+   16. VAI TRO CSDL (mau). Phan quyen chi tiet doc tu PHANQUYEN (Bang 4.9)
+       o tang ung dung; day la lop chan thu hai o tang CSDL.
+   ===================================================================== */
+CREATE ROLE r_dao_tao;     CREATE ROLE r_to_tiep_nhan;  CREATE ROLE r_to_xu_ly_diem;
+CREATE ROLE r_lanh_dao;    CREATE ROLE r_ban_tiep_nhan; CREATE ROLE r_ban_kham;
+CREATE ROLE r_ban_tham_tra; CREATE ROLE r_quan_tri;
+GO
+-- Khong nhom nao duoc xoa vat ly.
+DENY DELETE ON SCHEMA::dbo TO r_dao_tao, r_to_tiep_nhan, r_to_xu_ly_diem, r_lanh_dao,
+                              r_ban_tiep_nhan, r_ban_kham, r_ban_tham_tra, r_quan_tri;
+-- Phan loai suc khoe chi Ban Kham, Ban Tham tra, Lanh dao HDTS duoc doc.
+DENY SELECT ON dbo.HOSO (PhanLoaiSK) TO r_dao_tao, r_to_tiep_nhan, r_to_xu_ly_diem, r_ban_tiep_nhan, r_quan_tri;
+-- Diem rui ro chi Lanh dao HDTS va Ban Tham tra duoc doc.
+DENY SELECT ON dbo.HOSO (DiemRuiRo) TO r_dao_tao, r_to_tiep_nhan, r_to_xu_ly_diem, r_ban_tiep_nhan, r_ban_kham, r_quan_tri;
+-- Quan tri khong doc du lieu nghiep vu.
+DENY SELECT ON dbo.HOSO            TO r_quan_tri;
+DENY SELECT ON dbo.THISINH_CB      TO r_quan_tri;
+DENY SELECT ON dbo.THISINH_BM      TO r_quan_tri;
+DENY SELECT ON dbo.NGUYENVONG      TO r_quan_tri;
+DENY SELECT ON dbo.NHAPHOC         TO r_quan_tri;
+DENY SELECT ON dbo.DIEMTHI         TO r_quan_tri;
+-- To xu ly diem khong doc thong tin lien he/CCCD cua thi sinh.
+DENY SELECT ON dbo.THISINH_BM      TO r_to_xu_ly_diem;
+-- Cac bang ISR chi Lanh dao HDTS va Ban Tham tra (Quan tri/CNTT chi nhiem vu ky thuat o tang ung dung).
+DENY SELECT ON dbo.TINBAO          TO r_dao_tao, r_to_tiep_nhan, r_to_xu_ly_diem, r_ban_tiep_nhan, r_ban_kham, r_quan_tri;
+DENY SELECT ON dbo.DAUHIEU_NGHIVAN TO r_dao_tao, r_to_tiep_nhan, r_to_xu_ly_diem, r_ban_tiep_nhan, r_ban_kham, r_quan_tri;
+GO
+
+/* =====================================================================
+   17. KIEM TRA NHANH
+   ===================================================================== */
+-- Ky vong: 65 bang.
+SELECT COUNT(*) AS SoBang FROM sys.tables WHERE schema_id = SCHEMA_ID('dbo');
+-- Thu chuyen trang thai khong hop le (se bao loi 50001 khi co du lieu):
+--   EXEC dbo.sp_ChuyenTrangThai @MaHS = 'HS26-0001', @TrangThaiMoi = 'DA_NHAP_HOC', @MaND = 1;
+-- Kiem tra chuoi nhat ky (ket qua rong = toan ven):
+--   EXEC dbo.sp_KiemTraChuoiNhatKy;
+GO

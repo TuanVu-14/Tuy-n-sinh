@@ -14,6 +14,7 @@ import {
   Menu,
   PanelLeftClose,
   PanelLeftOpen,
+  Radar,
   RotateCcw,
   Shield,
   ShieldAlert,
@@ -64,6 +65,8 @@ export const MENU_CHILDREN: Partial<Record<MenuKey, SubMenuItem[]>> = {
     { key: 'yeu_cau', label: 'Yêu cầu thay đổi' },
     { key: 'nhat_ky', label: 'Nhật ký' },
     { key: 'bao_mat', label: 'Bảo mật' },
+    { key: 'csdl', label: 'CSDL' },
+    { key: 'nguon_du_lieu', label: 'Nguồn dữ liệu' },
     { key: 'kiem_thu', label: 'Kiểm thử' },
     { key: 'minh_chung', label: 'Minh chứng' },
     { key: 'chuc_nang', label: 'Chức năng' },
@@ -85,6 +88,8 @@ interface AppShellProps {
   sessionRemainingSeconds: number;
   isSessionLocked: boolean;
   accountExpiry: { expired: boolean; reason: string | null };
+  schemaResetNotice?: string | null;
+  onDismissSchemaResetNotice?: () => void;
   isOfflineMode?: boolean;
   offlinePendingCount?: number;
   unsynced24hStatus?: { overdue: boolean; hoursElapsed: number };
@@ -109,6 +114,7 @@ const MENU_ICONS: Record<MenuKey, React.ComponentType<{ className?: string }>> =
   xet_tuyen: Calculator,
   nhap_hoc: UserCheck,
   bao_cao: BarChart3,
+  tinh_bao: Radar,
   quan_tri: Shield,
 };
 
@@ -128,6 +134,8 @@ export function AppShell({
   sessionRemainingSeconds,
   isSessionLocked,
   accountExpiry,
+  schemaResetNotice,
+  onDismissSchemaResetNotice,
   isOfflineMode = false,
   offlinePendingCount = 0,
   unsynced24hStatus,
@@ -345,6 +353,24 @@ export function AppShell({
           {isSimulatedDate && (
             <div className="h-7 bg-[#DBEAFE] border-b border-[#93C5FD] text-[#1E3A8A] px-4 flex items-center justify-center text-[12px] font-semibold tabular-nums">
               Ngày hệ thống: {formatDateVN(systemDate)}
+            </div>
+          )}
+          {schemaResetNotice && (
+            <div
+              role="status"
+              className="h-7 bg-[#ECFDF5] border-b border-[#6EE7B7] text-[#065F46] px-4 flex items-center justify-center gap-3 text-[12px] font-medium"
+            >
+              <span className="truncate">{schemaResetNotice}</span>
+              {onDismissSchemaResetNotice && (
+                <button
+                  type="button"
+                  onClick={onDismissSchemaResetNotice}
+                  aria-label="Đóng thông báo"
+                  className="text-[#065F46] hover:text-[#047857] cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
           )}
         </div>

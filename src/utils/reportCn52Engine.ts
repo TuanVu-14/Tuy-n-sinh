@@ -5,6 +5,7 @@ import type {
   VungTuyenSinh,
 } from '../types/schema';
 import { SHORT_LABELS_TRANGTHAI_HOSO } from '../types/schema';
+import { getCandidateVung } from './schemaHelpers';
 
 export interface Cn52UnitReportRow {
   MaDV: string;
@@ -84,12 +85,8 @@ const ALL_STATUS_ORDER: TrangThaiHoSo[] = [
   'CHO_PHUC_TRA',
   'DA_NHAP_HOC',
   'KHONG_NHAP_HOC',
-  'DA_HUY',
 ];
 
-/**
- * Xây dựng bộ báo cáo thống kê theo mẫu (CN5.2) kèm phép đối chiếu tổng số chéo giữa các bảng.
- */
 export function buildCn52ReconciledReport(
   db: DatabaseState,
   maDot: string = 'DOT2026'
@@ -98,7 +95,6 @@ export function buildCn52ReconciledReport(
   const tsMap = new Map(db.THISINH_CB.map((t) => [t.MaTS, t]));
   const nganhMap = new Map(db.NGANH.map((n) => [n.MaNganh, n.TenNganh]));
 
-  // 1. Tổng hợp theo Đơn vị sơ tuyển (DONVI_ST)
   const unitPlanMap = new Map<string, number>();
   for (const kh of db.KEHOACH_TIEPNHAN) {
     if (kh.MaDot === maDot) {
@@ -139,7 +135,7 @@ export function buildCn52ReconciledReport(
     }
     row.TongTiepNhan += 1;
     if (hs.TrangThai === 'CHO_BO_SUNG') row.ChoBoSung += 1;
-    if (hs.TrangThai === 'TRA_LAI' || hs.TrangThai === 'DA_HUY') row.TraLaiHoacHuy += 1;
+    if (hs.TrangThai === 'TRA_LAI') row.TraLaiHoacHuy += 1;
     if (
       hs.TrangThai === 'HOP_LE' ||
       hs.TrangThai === 'DU_DK_XET' ||
@@ -155,7 +151,6 @@ export function buildCn52ReconciledReport(
 
   const byUnit = Array.from(byUnitMap.values());
 
-  // 2. Tổng hợp theo nhóm chỉ tiêu (Ngành – Vùng – Giới tính)
   const groupKey = (nganh: string, vung: VungTuyenSinh, gt: GioiTinh) =>
     `${nganh}__${vung}__${gt}`;
   const byGroupMap = new Map<string, Cn52MajorGroupReportRow>();
@@ -168,7 +163,7 @@ export function buildCn52ReconciledReport(
       TenNganh: nganhMap.get(ct.MaNganh) ?? ct.MaNganh,
       MaVung: ct.MaVung,
       GioiTinh: ct.GioiTinh,
-      ChiTieu: ct.SoChiTieu,
+      ChiTieu: ct.SoLuong,
       TongHoSo: 0,
       DuDKXet: 0,
       TrungTuyen: 0,
@@ -181,8 +176,8 @@ export function buildCn52ReconciledReport(
 
   for (const hs of hosos) {
     const ts = tsMap.get(hs.MaTS);
-    const vung: VungTuyenSinh = ts?.Vung ?? 'MienBac';
-    const gt: GioiTinh = ts?.GioiTinh ?? 'Nam';
+    const vung: VungTuyenSinh = ts ? getCandidateVung(db.TINH, ts.MaTinh) : 'MB';
+    const gt: GioiTinh = ts?.GioiTinh ?? 'M';
     const key = groupKey(hs.MaNganh, vung, gt);
     let row = byGroupMap.get(key);
     if (!row) {
@@ -224,7 +219,6 @@ export function buildCn52ReconciledReport(
     )
   );
 
-  // 3. Thống kê theo Trạng thái vòng đời hồ sơ
   const statusCountMap = new Map<TrangThaiHoSo, number>();
   for (const st of ALL_STATUS_ORDER) statusCountMap.set(st, 0);
   for (const hs of hosos) {
@@ -242,12 +236,11 @@ export function buildCn52ReconciledReport(
     };
   });
 
-  // 4. Đối chiếu tổng số (Reconciliation checks)
   const sumUnitTotal = byUnit.reduce((s, r) => s + r.TongTiepNhan, 0);
   const sumGroupTotal = byMajorGroup.reduce((s, r) => s + r.TongHoSo, 0);
   const sumStatusTotal = byStatus.reduce((s, r) => s + r.SoLuong, 0);
   const totalChiTieu = db.CHITIEU.filter((c) => c.MaDot === maDot).reduce(
-    (s, c) => s + c.SoChiTieu,
+    (s, c) => s + c.SoLuong,
     0
   );
   const sumGroupChiTieu = byMajorGroup.reduce((s, r) => s + r.ChiTieu, 0);
@@ -306,13 +299,13 @@ export function buildCn52ReconciledReport(
       'Đối chiếu Tổng hồ sơ (HOSO vs Biểu Trạng thái vòng đời)',
       'COUNT(HOSO)',
       totalHoso,
-      '∑(Biểu 3: 12 Trạng thái)',
+      '∑(Biểu 3: 11 Trạng thái)',
       sumStatusTotal
     ),
     makeCheck(
       'REC-04',
       'Đối chiếu Tổng chỉ tiêu (CHITIEU vs Biểu Ngành – Vùng – GT)',
-      '∑(CHITIEU)',
+      '∑(CHITIEU.SoLuong)',
       totalChiTieu,
       '∑(Biểu 2: Chỉ tiêu)',
       sumGroupChiTieu
@@ -368,9 +361,6 @@ function csvEscape(val: string | number): string {
   return s;
 }
 
-/**
- * Xuất báo cáo theo mẫu CN5.2 định dạng CSV (UTF-8 BOM) có dòng Tổng cộng & kiểm tra đối chiếu.
- */
 export function exportCn52ReportCsv(
   report: Cn52ReconciledReport,
   template: Cn52ExportTemplateType

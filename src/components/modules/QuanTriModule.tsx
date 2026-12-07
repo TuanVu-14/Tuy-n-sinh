@@ -9,9 +9,10 @@ import {
 } from 'lucide-react';
 import type {
   DatabaseState,
-  LoaiYeuCauThayDoi,
+  MaNhomId,
   MaNhomQuyen,
   MenuKey,
+  MilestoneLockRecord,
   NGUOIDUNG,
   SecurityAlertItem,
   StepUpAuthVerification,
@@ -19,8 +20,14 @@ import type {
 } from '../../types/schema';
 import { LABELS_NHOM_QUYEN } from '../../types/schema';
 import { decryptAesGcm, verifyAuditChainAsync } from '../../utils/crypto';
-import { ALL_ROLES, type RolePermissions } from '../../utils/rbac';
+import { ALL_ROLES, toRoleCode, toRoleId, type RolePermissionSet } from '../../utils/rbac';
+import { getCandidateVung } from '../../utils/schemaHelpers';
 import { evaluateSecurityAlerts } from '../../utils/securityMonitor';
+import type {
+  BridgeHealthResult,
+  BridgeVerifyAuditResult,
+  DataSourceMode,
+} from '../../utils/sqlBridgeClient';
 import {
   AlertDot,
   ConfirmDialog,
@@ -34,6 +41,7 @@ import {
   formatDateVN,
   formatTimestampVN,
 } from '../ui/AdminUi';
+import { CsdlComparisonTab, DataSourceBridgeTab } from './quantri/CsdlAndBridgePanel';
 import { KiemThuPanel } from './quantri/KiemThuPanel';
 import { MinhChungPanel } from './quantri/MinhChungPanel';
 import { PhatHienBatThuongPanel } from './quantri/PhatHienBatThuongPanel';
@@ -43,48 +51,53 @@ interface QuanTriModuleProps {
   db: DatabaseState;
   currentUser: NGUOIDUNG;
   systemDate: string;
+  lockedMilestones: MilestoneLockRecord[];
+  maskedCccdMap: Record<number, string>;
   sessionRemainingSeconds: number;
   accountExpiry: { expired: boolean; reason: string | null };
   runtimeAlerts: SecurityAlertItem[];
   isAuditTamperedDemo: boolean;
-  permissions: RolePermissions;
+  permissions: RolePermissionSet;
   requestedSubTab?: string | null;
   onSubTabChange?: (sub: string) => void;
   onAddUser: (input: {
     TenDangNhap: string;
     HoTen: string;
-    MaNhom: MaNhomQuyen;
+    MaNhom: MaNhomId | MaNhomQuyen;
     MaChungThu: string;
     HieuLucTu?: string;
     HieuLucDen?: string;
   }) => Promise<boolean>;
   onUpdateUser: (
-    maND: string,
+    maND: number,
     patch: {
-      MaNhom?: MaNhomQuyen;
+      MaNhom?: MaNhomId | MaNhomQuyen;
       TrangThai?: TrangThaiNguoiDung;
       HieuLucTu?: string;
       HieuLucDen?: string;
       resetLock?: boolean;
     }
   ) => Promise<void>;
-  onUpdateThamSo: (maThamSo: string, giaTriMoi: string) => Promise<boolean>;
+  onUpdateThamSo: (tenThamSo: string, giaTriMoi: number | string) => Promise<boolean>;
   onCreateYeuCau: (input: {
-    MaHS: string;
-    LoaiYeuCau: LoaiYeuCauThayDoi;
-    NoiDung: string;
-  }) => Promise<{ ok: true; maYC: string } | { ok: false; error: string }>;
+    TenBang: string;
+    MaBanGhi: string;
+    GiaTriCu: string;
+    GiaTriMoi: string;
+    LyDo: string;
+    CanCu: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
   onResolveYeuCau: (
-    maYC: string,
+    maYC: number,
     decision: 'DA_DUYET' | 'TU_CHOI',
-    alternateApprover?: { username: string; password: string }
-  ) => Promise<{ ok: true } | { ok: false; error: string }>;
+    ghiChuDuyet?: string
+  ) => Promise<{ ok: boolean; error?: string }>;
   onToggleMilestoneLock: (
+    maDot: string,
     maMoc: string,
-    lock: boolean,
-    stepUp?: StepUpAuthVerification
+    lock: boolean
   ) => Promise<boolean>;
-  onSimulateEditAfterLock: (maMoc?: string) => Promise<void>;
+  onSimulateEditAfterLock: () => Promise<void>;
   onSimulateTamperAudit: () => void;
   onRestoreCleanAudit: () => void;
   onSimulateOffHoursLogin: () => Promise<void>;
@@ -94,8 +107,20 @@ interface QuanTriModuleProps {
   onCancelApplication: (
     maHS: string,
     lyDo: string
-  ) => Promise<{ ok: true } | { ok: false; error: string }>;
+  ) => Promise<{ ok: boolean; error?: string }>;
   onNavigateMenu: (menu: MenuKey) => void;
+  // SQL Server Bridge (optional, OFF by default)
+  dataSourceMode: DataSourceMode;
+  sqlBridgeUrl: string;
+  bridgeStatusMessage: string | null;
+  lastBridgeHealth: BridgeHealthResult | null;
+  lastBridgeAuditVerify: BridgeVerifyAuditResult | null;
+  onChangeDataSourceMode: (mode: DataSourceMode) => void;
+  onChangeSqlBridgeUrl: (url: string) => void;
+  onTestSqlBridge: () => Promise<BridgeHealthResult>;
+  onPushToSqlServer: () => Promise<{ ok: boolean; error?: string }>;
+  onPullFromSqlServer: () => Promise<{ ok: boolean; error?: string }>;
+  onVerifyNhatKyOnSqlServer: () => Promise<BridgeVerifyAuditResult>;
 }
 
 type AdminTab =
@@ -104,6 +129,8 @@ type AdminTab =
   | 'YEUCAU'
   | 'NHATKY'
   | 'BAOMAT'
+  | 'CSDL'
+  | 'NGUON_DU_LIEU'
   | 'KIEMTHU'
   | 'MINHCHUNG';
 type SecuritySubTab = 'MA_HOA' | 'BAT_THUONG';
@@ -114,6 +141,8 @@ const SUB_TO_TAB: Record<string, AdminTab> = {
   yeu_cau: 'YEUCAU',
   nhat_ky: 'NHATKY',
   bao_mat: 'BAOMAT',
+  csdl: 'CSDL',
+  nguon_du_lieu: 'NGUON_DU_LIEU',
   kiem_thu: 'KIEMTHU',
   minh_chung: 'MINHCHUNG',
 };
@@ -124,6 +153,8 @@ const TAB_TO_SUB: Record<AdminTab, string> = {
   YEUCAU: 'yeu_cau',
   NHATKY: 'nhat_ky',
   BAOMAT: 'bao_mat',
+  CSDL: 'csdl',
+  NGUON_DU_LIEU: 'nguon_du_lieu',
   KIEMTHU: 'kiem_thu',
   MINHCHUNG: 'minh_chung',
 };
@@ -134,6 +165,8 @@ export function QuanTriModule({
   db,
   currentUser,
   systemDate,
+  lockedMilestones,
+  maskedCccdMap,
   sessionRemainingSeconds,
   accountExpiry,
   runtimeAlerts,
@@ -155,6 +188,17 @@ export function QuanTriModule({
   onExportBackup,
   onCancelApplication,
   onNavigateMenu,
+  dataSourceMode,
+  sqlBridgeUrl,
+  bridgeStatusMessage,
+  lastBridgeHealth,
+  lastBridgeAuditVerify,
+  onChangeDataSourceMode,
+  onChangeSqlBridgeUrl,
+  onTestSqlBridge,
+  onPushToSqlServer,
+  onPullFromSqlServer,
+  onVerifyNhatKyOnSqlServer,
 }: QuanTriModuleProps) {
   const [activeTab, setActiveTab] = useState<AdminTab>(() =>
     requestedSubTab && SUB_TO_TAB[requestedSubTab] ? SUB_TO_TAB[requestedSubTab] : 'NGUOIDUNG'
@@ -209,13 +253,13 @@ export function QuanTriModule({
     checked: boolean;
     checking: boolean;
     valid: boolean;
-    brokenAtMaNK: string | null;
+    brokenAtMaNK: number | null;
   }>({ checked: false, checking: false, valid: true, brokenAtMaNK: null });
 
   // Bảo mật 2-mode toggle (Bản mã / Giải mã)
   const [secMode, setSecMode] = useState<'CIPHER' | 'DECRYPT'>('CIPHER');
   const [decryptedMap, setDecryptedMap] = useState<
-    Record<string, { diaChi: string; sucKhoe: string; lyLich: string }>
+    Record<number, { diaChi: string; soDienThoai: string; email: string }>
   >({});
 
   const userMap = useMemo(
@@ -251,12 +295,12 @@ export function QuanTriModule({
     const sample = db.THISINH_BM.slice(0, 15);
     Promise.all(
       sample.map(async (row) => {
-        const [diaChi, sucKhoe, lyLich] = await Promise.all([
-          decryptAesGcm(row.DiaChi_Enc),
-          decryptAesGcm(row.SucKhoe_Enc),
-          decryptAesGcm(row.LyLich_Enc),
+        const [diaChi, soDienThoai, email] = await Promise.all([
+          row.DiaChi_MaHoa ? decryptAesGcm(row.DiaChi_MaHoa) : Promise.resolve('—'),
+          row.SoDienThoai_MaHoa ? decryptAesGcm(row.SoDienThoai_MaHoa) : Promise.resolve('—'),
+          row.Email_MaHoa ? decryptAesGcm(row.Email_MaHoa) : Promise.resolve('—'),
         ]);
-        return [row.MaTS, { diaChi, sucKhoe, lyLich }] as const;
+        return [row.MaTS, { diaChi, soDienThoai, email }] as const;
       })
     ).then((entries) => {
       if (!cancelled) {
@@ -322,7 +366,7 @@ export function QuanTriModule({
         'MaND,TenDangNhap,HoTen,MaNhom,TrangThai,HieuLucTu,HieuLucDen',
         ...filteredUsers.map(
           (u) =>
-            `${u.MaND},${u.TenDangNhap},"${u.HoTen}",${u.MaNhom},${u.TrangThai},${u.HieuLucTu},${u.HieuLucDen}`
+            `${u.MaND},${u.TenDangNhap},"${u.HoTen}",${u.MaNhom},${u.TrangThai},${u.HieuLucTu ?? ''},${u.HieuLucDen ?? ''}`
         ),
       ];
     } else if (activeTab === 'NHATKY') {
@@ -337,9 +381,9 @@ export function QuanTriModule({
     } else {
       fname = `phanquyen_${systemDate}.csv`;
       lines = [
-        'MaNhom,MaCN,QuyenC,QuyenE,QuyenR,QuyenD',
+        'MaNhom,MaCN,QuyenC,QuyenE,QuyenR,QuyenD,QuyenRun',
         ...db.PHANQUYEN.map(
-          (p) => `${p.MaNhom},${p.MaCN},${p.QuyenC},${p.QuyenE},${p.QuyenR},${p.QuyenD}`
+          (p) => `${p.MaNhom},${p.MaCN},${p.QuyenC},${p.QuyenE},${p.QuyenR},${p.QuyenD},${p.QuyenRun}`
         ),
       ];
     }
@@ -398,6 +442,8 @@ export function QuanTriModule({
           { key: 'YEUCAU', label: 'Yêu cầu thay đổi', count: pendingReqCount || undefined },
           { key: 'NHATKY', label: 'Nhật ký', count: db.NHATKY.length },
           { key: 'BAOMAT', label: 'Bảo mật' },
+          { key: 'CSDL', label: 'CSDL', count: 65 },
+          { key: 'NGUON_DU_LIEU', label: 'Nguồn dữ liệu' },
           { key: 'KIEMTHU', label: 'Kiểm thử' },
           { key: 'MINHCHUNG', label: 'Minh chứng' },
         ]}
@@ -453,10 +499,10 @@ export function QuanTriModule({
                           {permissions.canManageUsers ? (
                             <select
                               aria-label={`Nhóm ${u.TenDangNhap}`}
-                              value={u.MaNhom}
+                              value={toRoleCode(u.MaNhom)}
                               onChange={(e) =>
                                 void onUpdateUser(u.MaND, {
-                                  MaNhom: e.target.value as MaNhomQuyen,
+                                  MaNhom: toRoleId(e.target.value as MaNhomQuyen),
                                 })
                               }
                               className={UI.select}
@@ -480,24 +526,24 @@ export function QuanTriModule({
                         <td className="py-2 px-3 whitespace-nowrap">
                           <span
                             className={`inline-flex px-2 py-0.5 rounded-[4px] text-[12px] font-semibold ${
-                              u.TrangThai === 'HoatDong'
+                              u.TrangThai === 1
                                 ? 'bg-[#DCFCE7] text-[#166534]'
                                 : 'bg-[#FEE2E2] text-[#B91C1C]'
                             }`}
                           >
-                            {u.TrangThai === 'HoatDong' ? 'Hoạt động' : 'Tạm khóa'}
+                            {u.TrangThai === 1 ? 'Hoạt động (1)' : 'Tạm khóa (0)'}
                           </span>
                         </td>
                         <td className="py-2 px-3 text-right whitespace-nowrap">
                           {permissions.canManageUsers && u.MaND !== currentUser.MaND && (
                             <button
                               type="button"
-                              title={u.TrangThai === 'HoatDong' ? 'Tạm khóa' : 'Mở khóa'}
-                              aria-label={u.TrangThai === 'HoatDong' ? 'Tạm khóa' : 'Mở khóa'}
+                              title={u.TrangThai === 1 ? 'Tạm khóa' : 'Mở khóa'}
+                              aria-label={u.TrangThai === 1 ? 'Tạm khóa' : 'Mở khóa'}
                               onClick={() => setConfirmToggleUser(u)}
                               className={UI.btnIcon}
                             >
-                              {u.TrangThai === 'HoatDong' ? (
+                              {u.TrangThai === 1 ? (
                                 <Lock className="w-4 h-4" />
                               ) : (
                                 <Unlock className="w-4 h-4" />
@@ -516,7 +562,7 @@ export function QuanTriModule({
       )}
 
       {/* ================================================================ */}
-      {/* TAB 2: PHÂN QUYỀN CERD                                           */}
+      {/* TAB 2: PHÂN QUYỀN CERD + RUN                                     */}
       {/* ================================================================ */}
       {activeTab === 'PHANQUYEN' && (
         <div className={UI.tableWrap}>
@@ -540,16 +586,18 @@ export function QuanTriModule({
                       <span>{cn.TenCN}</span>
                     </td>
                     {ALL_ROLES.map((role) => {
+                      const roleId = toRoleId(role);
                       const p = db.PHANQUYEN.find(
-                        (x) => x.MaNhom === role && x.MaCN === cn.MaCN
+                        (x) => x.MaNhom === roleId && x.MaCN === cn.MaCN
                       );
                       const letters = [
-                        p?.QuyenC ? 'C' : '',
-                        p?.QuyenE ? 'E' : '',
-                        p?.QuyenR ? 'R' : '',
+                        p?.QuyenC === 1 ? 'C' : '',
+                        p?.QuyenE === 1 ? 'E' : '',
+                        p?.QuyenR === 1 ? 'R' : '',
+                        p?.QuyenRun === 1 ? 'Run' : '',
                       ]
                         .filter(Boolean)
-                        .join('');
+                        .join('·');
                       return (
                         <td
                           key={role}
@@ -581,6 +629,7 @@ export function QuanTriModule({
           db={db}
           currentUser={currentUser}
           systemDate={systemDate}
+          lockedMilestones={lockedMilestones}
           sessionRemainingSeconds={sessionRemainingSeconds}
           accountExpiry={accountExpiry}
           onCreateYeuCau={onCreateYeuCau}
@@ -616,6 +665,7 @@ export function QuanTriModule({
               <option value="LOGIN">LOGIN</option>
               <option value="INSERT">INSERT</option>
               <option value="UPDATE">UPDATE</option>
+              <option value="VIEW">VIEW</option>
               <option value="EXPORT">EXPORT</option>
               <option value="LOGOUT">LOGOUT</option>
             </select>
@@ -625,7 +675,7 @@ export function QuanTriModule({
               label={
                 chainCheck.valid
                   ? 'Chuỗi SHA-256 toàn vẹn'
-                  : `Đứt chuỗi tại ${chainCheck.brokenAtMaNK}`
+                  : `Đứt chuỗi tại NK#${chainCheck.brokenAtMaNK}`
               }
             />
 
@@ -701,7 +751,7 @@ export function QuanTriModule({
                       return (
                         <tr key={log.MaNK} className={UI.tableRow}>
                           <td className="py-2 px-3 font-mono font-medium text-[#1F3D2B] whitespace-nowrap">
-                            {log.MaNK}
+                            #{log.MaNK}
                           </td>
                           <td className={`py-2 px-3 text-[#4B5563] whitespace-nowrap ${UI.numCell}`}>
                             {formatTimestampVN(log.ThoiGian)}
@@ -831,7 +881,7 @@ export function QuanTriModule({
                           <th className="py-2 px-3">MaTS</th>
                           <th className="py-2 px-3">HoTen</th>
                           <th className="py-2 px-3 text-right">NgaySinh</th>
-                          <th className="py-2 px-3">Vung</th>
+                          <th className="py-2 px-3">MaTinh / Vùng</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -849,7 +899,9 @@ export function QuanTriModule({
                                 : '**/**/****'}
                             </td>
                             <td className="py-2 px-3 font-mono text-[#4B5563] whitespace-nowrap">
-                              {permissions.canReadBusinessData ? row.Vung : '***'}
+                              {permissions.canReadBusinessData
+                                ? `${row.MaTinh} (${getCandidateVung(db.TINH, row.MaTinh)})`
+                                : '***'}
                             </td>
                           </tr>
                         ))}
@@ -872,9 +924,9 @@ export function QuanTriModule({
                       <thead>
                         <tr className={UI.tableHeadRow}>
                           <th className="py-2 px-3">MaTS</th>
-                          <th className="py-2 px-3">CCCD_Masked</th>
-                          <th className="py-2 px-3">DiaChi_Enc</th>
-                          <th className="py-2 px-3">SucKhoe_Enc</th>
+                          <th className="py-2 px-3">CCCD (che)</th>
+                          <th className="py-2 px-3">DiaChi_MaHoa</th>
+                          <th className="py-2 px-3">SoDienThoai_MaHoa</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -886,19 +938,19 @@ export function QuanTriModule({
                                 {row.MaTS}
                               </td>
                               <td className="py-2 px-3 font-mono text-[#4B5563] whitespace-nowrap">
-                                {row.CCCD_Masked}
+                                {maskedCccdMap[row.MaTS] ?? '************'}
                               </td>
                               <td
                                 className="py-2 px-3 font-mono text-[#374151] max-w-[160px] truncate"
-                                title={dec ? dec.diaChi : row.DiaChi_Enc}
+                                title={dec ? dec.diaChi : (row.DiaChi_MaHoa ?? '')}
                               >
-                                {dec ? dec.diaChi : row.DiaChi_Enc}
+                                {dec ? dec.diaChi : (row.DiaChi_MaHoa ?? '—')}
                               </td>
                               <td
                                 className="py-2 px-3 font-mono text-[#374151] max-w-[160px] truncate"
-                                title={dec ? dec.sucKhoe : row.SucKhoe_Enc}
+                                title={dec ? dec.soDienThoai : (row.SoDienThoai_MaHoa ?? '')}
                               >
-                                {dec ? dec.sucKhoe : row.SucKhoe_Enc}
+                                {dec ? dec.soDienThoai : (row.SoDienThoai_MaHoa ?? '—')}
                               </td>
                             </tr>
                           );
@@ -917,19 +969,40 @@ export function QuanTriModule({
         </div>
       )}
 
+      {/* TAB CSDL (65 BẢNG TUYENSINH_MTA + XUẤT data.sql / schema.sql) */}
+      {activeTab === 'CSDL' && <CsdlComparisonTab db={db} systemDate={systemDate} />}
+
+      {/* TAB NGUỒN DỮ LIỆU (TRÌNH DUYỆT / CẦU NỐI SQL SERVER CỤC BỘ) */}
+      {activeTab === 'NGUON_DU_LIEU' && (
+        <DataSourceBridgeTab
+          dataSourceMode={dataSourceMode}
+          sqlBridgeUrl={sqlBridgeUrl}
+          bridgeStatusMessage={bridgeStatusMessage}
+          lastBridgeHealth={lastBridgeHealth}
+          lastBridgeAuditVerify={lastBridgeAuditVerify}
+          onChangeDataSourceMode={onChangeDataSourceMode}
+          onChangeSqlBridgeUrl={onChangeSqlBridgeUrl}
+          onTestSqlBridge={onTestSqlBridge}
+          onPushToSqlServer={onPushToSqlServer}
+          onPullFromSqlServer={onPullFromSqlServer}
+          onVerifyNhatKyOnSqlServer={onVerifyNhatKyOnSqlServer}
+        />
+      )}
+
       {/* ================================================================ */}
-      {/* TAB 6: KIỂM THỬ                                                  */}
+      {/* TAB 6: KIỂM THỬ (BỔ SUNG)                                        */}
       {/* ================================================================ */}
       {activeTab === 'KIEMTHU' && <KiemThuPanel db={db} />}
 
       {/* ================================================================ */}
-      {/* TAB 7: MINH CHỨNG E1–E7                                          */}
+      {/* TAB 7: MINH CHỨNG E1–E7 (BỔ SUNG)                                */}
       {/* ================================================================ */}
       {activeTab === 'MINHCHUNG' && (
         <MinhChungPanel
           db={db}
           currentUser={currentUser}
           systemDate={systemDate}
+          maskedCccdMap={maskedCccdMap}
           onCancelApplication={onCancelApplication}
           onCreateYeuCau={onCreateYeuCau}
           onResolveYeuCau={onResolveYeuCau}
@@ -1088,25 +1161,25 @@ export function QuanTriModule({
       <ConfirmDialog
         open={Boolean(confirmToggleUser)}
         title={
-          confirmToggleUser?.TrangThai === 'HoatDong'
+          confirmToggleUser?.TrangThai === 1
             ? `Tạm khóa tài khoản ${confirmToggleUser?.TenDangNhap}?`
             : `Mở khóa tài khoản ${confirmToggleUser?.TenDangNhap}?`
         }
         message={
-          confirmToggleUser?.TrangThai === 'HoatDong'
+          confirmToggleUser?.TrangThai === 1
             ? 'Tài khoản sẽ không thể đăng nhập cho đến khi được mở khóa.'
             : 'Tài khoản sẽ được khôi phục trạng thái hoạt động.'
         }
-        confirmLabel={confirmToggleUser?.TrangThai === 'HoatDong' ? 'Tạm khóa' : 'Mở khóa'}
-        danger={confirmToggleUser?.TrangThai === 'HoatDong'}
+        confirmLabel={confirmToggleUser?.TrangThai === 1 ? 'Tạm khóa' : 'Mở khóa'}
+        danger={confirmToggleUser?.TrangThai === 1}
         onCancel={() => setConfirmToggleUser(null)}
         onConfirm={() => {
           if (!confirmToggleUser) return;
           const u = confirmToggleUser;
           setConfirmToggleUser(null);
           void onUpdateUser(u.MaND, {
-            TrangThai: u.TrangThai === 'HoatDong' ? 'TamKhoa' : 'HoatDong',
-            resetLock: u.TrangThai !== 'HoatDong',
+            TrangThai: u.TrangThai === 1 ? 0 : 1,
+            resetLock: u.TrangThai !== 1,
           });
         }}
       />

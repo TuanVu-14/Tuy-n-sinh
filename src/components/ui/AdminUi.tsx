@@ -100,6 +100,11 @@ export const STATUS_CHIP_META: Record<
   TrangThaiHoSo,
   { label: string; className: string; shortLabel: string }
 > = {
+  KHOI_TAO: {
+    label: 'Khởi tạo',
+    shortLabel: 'Khởi tạo',
+    className: 'bg-[#F3F4F6] text-[#4B5563]',
+  },
   DA_NHAN: {
     label: 'Đã nhận',
     shortLabel: 'Đã nhận',
@@ -154,11 +159,6 @@ export const STATUS_CHIP_META: Record<
     label: 'Không nhập học',
     shortLabel: 'Không NH',
     className: 'bg-[#FECACA] text-[#7F1D1D]',
-  },
-  DA_HUY: {
-    label: 'Đã hủy',
-    shortLabel: 'Đã hủy',
-    className: 'bg-[#E5E7EB] text-[#4B5563] line-through',
   },
 };
 
@@ -560,17 +560,21 @@ export function EmptyState({ text = 'Chưa có dữ liệu' }: { text?: string }
   );
 }
 
+export const DetailDrawer = RightDrawer;
+
 export function EmptyTableRow({
   colSpan,
   text = 'Chưa có dữ liệu',
+  message,
 }: {
   colSpan: number;
   text?: string;
+  message?: string;
 }) {
   return (
     <tr>
       <td colSpan={colSpan} className="py-10 text-center text-[14px] text-[#4B5563]">
-        {text}
+        {message ?? text}
       </td>
     </tr>
   );

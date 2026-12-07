@@ -169,7 +169,7 @@ export function PrintDocumentModal({
                         {row.CCCD_Masked}
                       </td>
                       <td className="border border-[#9AA8A0] py-1.5 px-2">
-                        {nganhMap.get(row.MaNganh) ?? row.MaNganh} ({row.ToHop})
+                        {nganhMap.get(row.MaNganh) ?? row.MaNganh} ({row.MaToHop})
                       </td>
                       <td className="border border-[#9AA8A0] py-1.5 px-2 text-right font-mono tabular-nums">
                         {row.DiemXetTuyen.toFixed(2)}
@@ -220,7 +220,7 @@ export function PrintDocumentModal({
                         <div className="font-mono text-[11px]">{row.CCCD_Masked}</div>
                       </td>
                       <td className="border border-[#9AA8A0] py-1.5 px-2">
-                        {row.MaNganh} ({row.ToHop})
+                        {row.MaNganh} ({row.MaToHop})
                       </td>
                       <td className="border border-[#9AA8A0] py-1.5 px-2">
                         {row.GiayToThieu.length > 0 ? (

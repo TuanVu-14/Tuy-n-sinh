@@ -40,9 +40,6 @@ export interface ParsedImportResult {
   records: ScoreWishlistImportRow[];
 }
 
-/**
- * Chuẩn hóa chuỗi dữ liệu bản ghi để tính tổng kiểm tra SHA-256 (Web Crypto).
- */
 export function canonicalizeImportRecords(records: ScoreWishlistImportRow[]): string {
   return records
     .map((r) =>
@@ -70,9 +67,6 @@ export async function computeImportChecksumAsync(
   return sha256WebCryptoHex(canonicalizeImportRecords(records));
 }
 
-/**
- * CN3.1: Đọc tệp điểm thi & nguyện vọng định dạng JSON hoặc CSV và xác minh tổng kiểm tra SHA-256.
- */
 export async function parseAndVerifyScoreImportFile(
   rawText: string,
   fileName: string,
@@ -115,9 +109,14 @@ export async function parseAndVerifyScoreImportFile(
       }));
 
       const computedChecksum = await computeImportChecksumAsync(records);
-      const declaredChecksum = (manualChecksumOverride?.trim() || parsed.checksumSha256 || '').toLowerCase();
+      const declaredChecksum = (
+        manualChecksumOverride?.trim() ||
+        parsed.checksumSha256 ||
+        ''
+      ).toLowerCase();
       const checksumValid =
-        declaredChecksum.length === 64 && declaredChecksum === computedChecksum.toLowerCase();
+        declaredChecksum.length === 64 &&
+        declaredChecksum === computedChecksum.toLowerCase();
 
       return {
         ok: true,
@@ -142,7 +141,6 @@ export async function parseAndVerifyScoreImportFile(
     }
   }
 
-  // CSV parser (supports optional # CHECKSUM_SHA256=<hex> & # MADOT=DOT2026 comment lines)
   const lines = trimmed
     .split(/\r?\n/)
     .map((l) => l.trim())
@@ -211,7 +209,8 @@ export async function parseAndVerifyScoreImportFile(
 
   const computedChecksum = await computeImportChecksumAsync(records);
   const checksumValid =
-    declaredChecksum.length === 64 && declaredChecksum === computedChecksum.toLowerCase();
+    declaredChecksum.length === 64 &&
+    declaredChecksum === computedChecksum.toLowerCase();
 
   return {
     ok: true,
@@ -243,42 +242,29 @@ export interface DiscrepancyItem {
 }
 
 export interface FourWayReconciliationResult {
-  /** Danh sách hợp lệ khớp hoàn toàn -> sẵn sàng tính ĐXT (CN3.3) & ghi DIEMTHI/NGUYENVONG */
   matchedValid: ReconciledMatchedRow[];
-  /** DS lệch 1: Có hồ sơ sơ tuyển hợp lệ nhưng thiếu trong tệp điểm thi/nguyện vọng */
   list1_MissingInImport: DiscrepancyItem[];
-  /** DS lệch 2: Có trong tệp Bộ GD&ĐT nhưng không có hồ sơ sơ tuyển hợp lệ tại HVKTQS */
   list2_MissingInPreliminary: DiscrepancyItem[];
-  /** DS lệch 3: Sai lệch Ngành / Tổ hợp xét tuyển giữa sơ tuyển và nguyện vọng */
   list3_MajorOrComboMismatch: DiscrepancyItem[];
-  /** DS lệch 4: Sai lệch thông tin cá nhân (Họ tên/CCCD) hoặc điểm môn bất thường / điểm liệt */
   list4_ProfileOrScoreAnomaly: DiscrepancyItem[];
   nguongGiam: number;
 }
 
-/**
- * CN3.2 & CN3.3: Đối chiếu tệp điểm thi & nguyện vọng với hồ sơ sơ tuyển -> 4 danh sách lệch,
- * đồng thời tính ĐXT theo công thức:
- * - T < N: ĐXT = T + UT
- * - T >= N: ĐXT = T + ((30 - T) / (30 - N)) * UT  (với N = 22.5 -> (30 - T) / 7.5 * UT)
- */
 export function reconcileScoreAndWishlistImport(
   db: DatabaseState,
   maDot: string,
-  importedRows: ScoreWishlistImportRow[]
+  importedRows: ScoreWishlistImportRow[],
+  maskedCccdMap?: Record<number, string>
 ): FourWayReconciliationResult {
-  const nguongGiam = getThamSoNumber(db.THAMSO, 'NGUONG_GIAM_UU_TIEN', 22.5);
+  const nguongGiam = getThamSoNumber(db.THAMSO, 'NguongGiamUT', 22.5);
   const hosoInDot = db.HOSO.filter((h) => h.MaDot === maDot);
   const hosoMap = new Map(hosoInDot.map((h) => [h.MaHS, h]));
   const tsMap = new Map(db.THISINH_CB.map((t) => [t.MaTS, t]));
-  const bmMap = new Map(db.THISINH_BM.map((b) => [b.MaTS, b]));
-  const dtMap = new Map(db.DOITUONG_UT.map((d) => [d.MaDT, d.DiemCong]));
-  const kvMap = new Map(db.KHUVUC_UT.map((k) => [k.MaKV, k.DiemCong]));
+  const dtMap = new Map(db.DOITUONG_UT.map((d) => [d.MaDT, d.DiemUT]));
+  const kvMap = new Map(db.KHUVUC_UT.map((k) => [k.MaKV, k.DiemUT]));
 
   const allowedComboSet = new Set(
-    db.NGANH_TOHOP.filter((nt) => nt.TrangThai === 'HoatDong').map(
-      (nt) => `${nt.MaNganh}|${nt.MaToHop}`
-    )
+    db.NGANH_TOHOP.map((nt) => `${nt.MaNganh}|${nt.MaToHop}`)
   );
 
   const matchedValid: ReconciledMatchedRow[] = [];
@@ -305,17 +291,18 @@ export function reconcileScoreAndWishlistImport(
     }
 
     const ts = tsMap.get(hs.MaTS);
-    const bm = bmMap.get(hs.MaTS);
 
-    // Check DS3: Sai lệch Ngành hoặc Tổ hợp xét tuyển
     const majorDiff = row.MaNganh !== hs.MaNganh;
-    const comboDiff = row.MaToHop !== hs.ToHop;
+    const comboDiff = row.MaToHop !== hs.MaToHop;
     const comboNotAllowed = !allowedComboSet.has(`${row.MaNganh}|${row.MaToHop}`);
     if (majorDiff || comboDiff || comboNotAllowed) {
       const reasons: string[] = [];
-      if (majorDiff) reasons.push(`Ngành lệch (Sơ tuyển: ${hs.MaNganh} ≠ Tệp NV: ${row.MaNganh})`);
-      if (comboDiff) reasons.push(`Tổ hợp lệch (Sơ tuyển: ${hs.ToHop} ≠ Tệp NV: ${row.MaToHop})`);
-      if (comboNotAllowed) reasons.push(`Cặp ${row.MaNganh}-${row.MaToHop} không có trong NGANH_TOHOP`);
+      if (majorDiff)
+        reasons.push(`Ngành lệch (Sơ tuyển: ${hs.MaNganh} ≠ Tệp NV: ${row.MaNganh})`);
+      if (comboDiff)
+        reasons.push(`Tổ hợp lệch (Sơ tuyển: ${hs.MaToHop} ≠ Tệp NV: ${row.MaToHop})`);
+      if (comboNotAllowed)
+        reasons.push(`Cặp ${row.MaNganh}-${row.MaToHop} không có trong NGANH_TOHOP`);
       list3_MajorOrComboMismatch.push({
         MaHS: row.MaHS,
         HoTen: row.HoTen,
@@ -326,22 +313,24 @@ export function reconcileScoreAndWishlistImport(
       continue;
     }
 
-    // Check DS4: Sai lệch họ tên/CCCD hoặc điểm bất thường (<0, >10, NaN, hoặc điểm liệt <= 1.0)
     const scores = [row.Diem1, row.Diem2, row.Diem3];
     const scoreInvalid = scores.some((s) => Number.isNaN(s) || s < 0 || s > 10);
     const hasFailingScore = scores.some((s) => !Number.isNaN(s) && s <= 1.0);
     const nameMismatch =
       ts && row.HoTen.trim().toLowerCase() !== ts.HoTen.trim().toLowerCase();
+    const expectedMaskedCccd = maskedCccdMap?.[hs.MaTS];
     const cccdMismatch =
-      bm && row.CCCD_Masked.trim() !== '' && row.CCCD_Masked.trim() !== bm.CCCD_Masked;
+      Boolean(expectedMaskedCccd) &&
+      row.CCCD_Masked.trim() !== '' &&
+      row.CCCD_Masked.trim() !== expectedMaskedCccd;
 
     if (scoreInvalid || hasFailingScore || nameMismatch || cccdMismatch) {
       const reasons: string[] = [];
       if (nameMismatch && ts) {
         reasons.push(`Sai họ tên (Sơ tuyển: "${ts.HoTen}" ≠ Tệp: "${row.HoTen}")`);
       }
-      if (cccdMismatch && bm) {
-        reasons.push(`Sai CCCD ẩn (${bm.CCCD_Masked} ≠ ${row.CCCD_Masked})`);
+      if (cccdMismatch && expectedMaskedCccd) {
+        reasons.push(`Sai CCCD ẩn (${expectedMaskedCccd} ≠ ${row.CCCD_Masked})`);
       }
       if (scoreInvalid) {
         reasons.push(`Điểm môn thi ngoài thang [0, 10] (${scores.join(', ')})`);
@@ -358,9 +347,8 @@ export function reconcileScoreAndWishlistImport(
       continue;
     }
 
-    // Hợp lệ -> Tính ĐXT (CN3.3)
     const diemToHop = Math.round((row.Diem1 + row.Diem2 + row.Diem3) * 100) / 100;
-    const utDT = ts ? dtMap.get(ts.MaDT) ?? 0 : 0;
+    const utDT = ts?.MaDT ? dtMap.get(ts.MaDT) ?? 0 : 0;
     const utKV = ts ? kvMap.get(ts.MaKV) ?? 0 : 0;
     const diemUuTienGoc = Math.round((utDT + utKV) * 100) / 100;
     const { diemUuTienQuyDoi, diemXetTuyen } = computeAdmissionScore(
@@ -380,16 +368,15 @@ export function reconcileScoreAndWishlistImport(
     });
   }
 
-  // DS1: Hồ sơ sơ tuyển HOP_LE / DU_DK_XET có tại Học viện nhưng vắng mặt trong tệp Bộ GD&ĐT
   for (const hs of hosoInDot) {
     if (hs.TrangThai !== 'HOP_LE' && hs.TrangThai !== 'DU_DK_XET') continue;
     if (!importedMaHSSet.has(hs.MaHS)) {
       const ts = tsMap.get(hs.MaTS);
       list1_MissingInImport.push({
         MaHS: hs.MaHS,
-        HoTen: ts?.HoTen ?? hs.MaTS,
+        HoTen: ts?.HoTen ?? String(hs.MaTS),
         MaNganh: hs.MaNganh,
-        MaToHop: hs.ToHop,
+        MaToHop: hs.MaToHop,
         chiTietLech: `Có hồ sơ sơ tuyển (${hs.TrangThai}) nhưng chưa có bản ghi điểm thi/nguyện vọng trong tệp nhập.`,
       });
     }
@@ -405,22 +392,18 @@ export function reconcileScoreAndWishlistImport(
   };
 }
 
-/**
- * Tạo gói dữ liệu điểm thi & nguyện vọng mẫu (JSON & CSV có tổng kiểm tra SHA-256 thật)
- * bao gồm đủ các ca khớp hợp lệ (T < 22.5 và T >= 22.5) + đủ 4 loại danh sách lệch để bảo vệ đồ án.
- */
 export async function buildSampleScoreImportPackage(
   db: DatabaseState,
   maDot: string = 'DOT2026',
   systemDate: string = '2026-05-02',
-  corruptChecksum = false
+  corruptChecksum = false,
+  maskedCccdMap?: Record<number, string>
 ): Promise<{
   pkg: ScoreImportPackage;
   jsonText: string;
   csvText: string;
 }> {
   const tsMap = new Map(db.THISINH_CB.map((t) => [t.MaTS, t]));
-  const bmMap = new Map(db.THISINH_BM.map((b) => [b.MaTS, b]));
 
   const eligible = db.HOSO.filter(
     (h) => h.MaDot === maDot && (h.TrangThai === 'DU_DK_XET' || h.TrangThai === 'HOP_LE')
@@ -428,22 +411,25 @@ export async function buildSampleScoreImportPackage(
 
   const records: ScoreWishlistImportRow[] = [];
 
-  // 5 bản ghi khớp hợp lệ (có cả ca T < 22.5 và T >= 22.5 để minh họa công thức CN3.3)
   eligible.slice(0, 5).forEach((hs, idx) => {
     const ts = tsMap.get(hs.MaTS);
-    const bm = bmMap.get(hs.MaTS);
-    const mon3 = hs.ToHop === 'A01' ? 'ANH' : 'HOA';
-    // Bản ghi thứ 4 cố tình tạo T < 22.5 (VD: 21.50) để minh họa nhánh T < N: T + UT
+    const mon3 = hs.MaToHop === 'A01' ? 'ANH' : 'HOA';
     const isBelowThreshold = idx === 3;
-    const d1 = isBelowThreshold ? 7.25 : Number(Math.min(9.75, 8.6 + (idx % 3) * 0.35).toFixed(2));
-    const d2 = isBelowThreshold ? 7.25 : Number(Math.min(9.5, 8.4 + ((idx + 1) % 3) * 0.3).toFixed(2));
-    const d3 = isBelowThreshold ? 7.0 : Number(Math.min(9.5, 8.5 + ((idx + 2) % 3) * 0.25).toFixed(2));
+    const d1 = isBelowThreshold
+      ? 7.25
+      : Number(Math.min(9.75, 8.6 + (idx % 3) * 0.35).toFixed(2));
+    const d2 = isBelowThreshold
+      ? 7.25
+      : Number(Math.min(9.5, 8.4 + ((idx + 1) % 3) * 0.3).toFixed(2));
+    const d3 = isBelowThreshold
+      ? 7.0
+      : Number(Math.min(9.5, 8.5 + ((idx + 2) % 3) * 0.25).toFixed(2));
     records.push({
       MaHS: hs.MaHS,
-      HoTen: ts?.HoTen ?? hs.MaTS,
-      CCCD_Masked: bm?.CCCD_Masked ?? '0012******01',
+      HoTen: ts?.HoTen ?? String(hs.MaTS),
+      CCCD_Masked: maskedCccdMap?.[hs.MaTS] ?? '',
       MaNganh: hs.MaNganh,
-      MaToHop: hs.ToHop,
+      MaToHop: hs.MaToHop,
       ThuTuNV: 1,
       Mon1: 'TOAN',
       Diem1: d1,
@@ -454,15 +440,13 @@ export async function buildSampleScoreImportPackage(
     });
   });
 
-  // Bản ghi lệch loại 3 (Sai Ngành / Tổ hợp so với hồ sơ sơ tuyển)
   if (eligible[5]) {
     const hs = eligible[5];
     const ts = tsMap.get(hs.MaTS);
-    const bm = bmMap.get(hs.MaTS);
     records.push({
       MaHS: hs.MaHS,
-      HoTen: ts?.HoTen ?? hs.MaTS,
-      CCCD_Masked: bm?.CCCD_Masked ?? '',
+      HoTen: ts?.HoTen ?? String(hs.MaTS),
+      CCCD_Masked: maskedCccdMap?.[hs.MaTS] ?? '',
       MaNganh: hs.MaNganh === 'CNTT' ? 'ATTT' : 'CNTT',
       MaToHop: 'D01',
       ThuTuNV: 1,
@@ -475,31 +459,28 @@ export async function buildSampleScoreImportPackage(
     });
   }
 
-  // Bản ghi lệch loại 4 (Sai họ tên & điểm liệt môn 3 = 0.75)
   if (eligible[6]) {
     const hs = eligible[6];
-    const bm = bmMap.get(hs.MaTS);
     records.push({
       MaHS: hs.MaHS,
       HoTen: 'Nguyễn Văn Lệch Tên',
-      CCCD_Masked: bm?.CCCD_Masked ?? '',
+      CCCD_Masked: maskedCccdMap?.[hs.MaTS] ?? '',
       MaNganh: hs.MaNganh,
-      MaToHop: hs.ToHop,
+      MaToHop: hs.MaToHop,
       ThuTuNV: 2,
       Mon1: 'TOAN',
       Diem1: 9.0,
       Mon2: 'LY',
       Diem2: 8.5,
-      Mon3: hs.ToHop === 'A01' ? 'ANH' : 'HOA',
+      Mon3: hs.MaToHop === 'A01' ? 'ANH' : 'HOA',
       Diem3: 0.75,
     });
   }
 
-  // Bản ghi lệch loại 2 (Có trên cổng Bộ GD&ĐT nhưng không có hồ sơ sơ tuyển HVKTQS)
   records.push({
     MaHS: 'HS26-9991',
     HoTen: 'Trần Chưa Sơ Tuyển',
-    CCCD_Masked: '0792******99',
+    CCCD_Masked: '079208******',
     MaNganh: 'CNTT',
     MaToHop: 'A00',
     ThuTuNV: 1,

@@ -4,6 +4,11 @@ import type {
   TrangThaiHoSo,
 } from '../types/schema';
 import { getThamSoNumber } from './admissionLogic';
+import {
+  getHosoMissingDocLabels,
+  getOpenPhieuBoSung,
+  getTinhName,
+} from './schemaHelpers';
 
 export type DssAlertLevel = 'NORMAL' | 'WARNING' | 'CRITICAL';
 
@@ -16,19 +21,16 @@ export interface Dss1UnitDeviationRow {
   keHoach: number;
   thucTe: number;
   chenhLech: number;
-  /** Deviation ratio: (thucTe - keHoach) / keHoach, e.g. -0.175 for -17.5% */
   doLechRatio: number;
-  /** Percentage rounded to 1 decimal, e.g. -17.5 */
   doLechPercent: number;
   alertLevel: DssAlertLevel;
-  /** Quy tắc Đỏ bổ sung: còn ≤ 3 ngày đến hạn gửi mà chưa nhận được hồ sơ nào (thucTe === 0) */
   isDeadlineNoReceiptAlert: boolean;
   statusLabel: string;
 }
 
 export interface Dss2OverdueRecord {
   MaHS: string;
-  MaTS: string;
+  MaTS: number;
   HoTen: string;
   MaDV: string;
   TenDV: string;
@@ -59,7 +61,6 @@ export interface Dss5ReserveSuggestionRow {
   duBiCanChuanBi: number;
   duBiHienCo: number;
   thieuDuBi: number;
-  /** Tỷ lệ đến nhập học trung bình trượt 3 năm riêng từng ngành */
   historical3YearRate: number;
 }
 
@@ -134,32 +135,19 @@ export interface DssCommandCenterReport {
   };
 }
 
-/**
- * Report-aligned baseline figures for DSS1 (matching thesis report Table:
- * Ban TSQS tỉnh A: KH 120, TT 118 -> -1.7% Bình thường;
- * Ban TSQS tỉnh B: KH 80, TT 66 -> -17.5% Vàng;
- * Trung đoàn C: KH 40, TT 22 -> -45.0% Đỏ).
- */
 export const DSS1_REPORT_BASELINE: Record<string, { keHoach: number; thucTe: number }> = {
   DV_A: { keHoach: 120, thucTe: 118 },
   DV_B: { keHoach: 80, thucTe: 66 },
   DV_C: { keHoach: 40, thucTe: 22 },
 };
 
-/**
- * Dữ liệu lịch sử NHAPHOC 3 năm gần nhất (2023, 2024, 2025) dùng để tự động tính
- * tỷ lệ đến nhập học đề xuất p bằng trung bình trượt 3 năm (MA-3) cho DSS5.
- */
 export const SEED_HISTORICAL_NHAPHOC_3Y: HistoricalNhapHocYearRecord[] = [
-  // Năm 2023 (tổng 120 trúng tuyển -> 102 đến nhập học = 85.0%)
   { NamTS: 2023, MaNganh: 'CNTT', SoTrungTuyen: 50, SoDenNhapHoc: 43, TyLeDenNhapHoc: 0.86 },
   { NamTS: 2023, MaNganh: 'ATTT', SoTrungTuyen: 35, SoDenNhapHoc: 30, TyLeDenNhapHoc: 0.8571 },
   { NamTS: 2023, MaNganh: 'KTDT', SoTrungTuyen: 35, SoDenNhapHoc: 29, TyLeDenNhapHoc: 0.8286 },
-  // Năm 2024 (tổng 125 trúng tuyển -> 109 đến nhập học = 87.2%)
   { NamTS: 2024, MaNganh: 'CNTT', SoTrungTuyen: 52, SoDenNhapHoc: 46, TyLeDenNhapHoc: 0.8846 },
   { NamTS: 2024, MaNganh: 'ATTT', SoTrungTuyen: 38, SoDenNhapHoc: 33, TyLeDenNhapHoc: 0.8684 },
   { NamTS: 2024, MaNganh: 'KTDT', SoTrungTuyen: 35, SoDenNhapHoc: 30, TyLeDenNhapHoc: 0.8571 },
-  // Năm 2025 (tổng 130 trúng tuyển -> 114 đến nhập học = 87.69%)
   { NamTS: 2025, MaNganh: 'CNTT', SoTrungTuyen: 55, SoDenNhapHoc: 49, TyLeDenNhapHoc: 0.8909 },
   { NamTS: 2025, MaNganh: 'ATTT', SoTrungTuyen: 40, SoDenNhapHoc: 35, TyLeDenNhapHoc: 0.875 },
   { NamTS: 2025, MaNganh: 'KTDT', SoTrungTuyen: 35, SoDenNhapHoc: 30, TyLeDenNhapHoc: 0.8571 },
@@ -180,13 +168,24 @@ const QUALIFIED_FOR_SELECTION = new Set<TrangThaiHoSo>([
   'KHONG_NHAP_HOC',
 ]);
 
-/**
- * Tính trung bình trượt 3 năm (3-year Moving Average) từ lịch sử NHAPHOC (2023–2025)
- * để DSS5 tự đề xuất tỷ lệ đến nhập học p.
- */
 export function compute3YearMovingAverageP(
-  history: HistoricalNhapHocYearRecord[] = SEED_HISTORICAL_NHAPHOC_3Y
+  rawHistory: Array<HistoricalNhapHocYearRecord | { NamTS: number; MaNganh: string; ChiTieu: number; SoNhapHoc: number }> = SEED_HISTORICAL_NHAPHOC_3Y
 ): Dss5MovingAverageSummary {
+  const history: HistoricalNhapHocYearRecord[] = rawHistory.map((r) => {
+    if ('SoTrungTuyen' in r) return r;
+    const soTrungTuyen = r.ChiTieu;
+    const soDenNhapHoc = r.SoNhapHoc;
+    return {
+      NamTS: r.NamTS,
+      MaNganh: r.MaNganh,
+      SoTrungTuyen: soTrungTuyen,
+      SoDenNhapHoc: soDenNhapHoc,
+      TyLeDenNhapHoc:
+        soTrungTuyen > 0
+          ? Math.round((soDenNhapHoc / soTrungTuyen) * 10000) / 10000
+          : 0.85,
+    };
+  });
   const years = Array.from(new Set(history.map((r) => r.NamTS))).sort((a, b) => a - b);
   const recentYears = years.slice(-3);
 
@@ -233,10 +232,6 @@ export function compute3YearMovingAverageP(
   };
 }
 
-/**
- * Classifies DSS1 deviation ratio using configurable thresholds from THAMSO +
- * Quy tắc Đỏ mới: nếu còn ≤ 3 ngày đến hạn nộp (daysToDeadline <= 3) mà chưa nhận được hồ sơ nào (thucTe === 0).
- */
 export function classifyDss1Deviation(
   doLechRatio: number,
   warningRatio = -0.1,
@@ -285,9 +280,6 @@ export function classifyDss1Deviation(
   };
 }
 
-/**
- * Pure DSS5 formula: ceil(ChiTieu * (1 - p) * bufferFactor) (default bufferFactor = 1.2)
- */
 export function computeReserveNeeded(
   chiTieu: number,
   attendanceRateP: number,
@@ -314,6 +306,10 @@ function addDaysIso(fromIso: string, days: number): string {
   return `${dt.getUTCFullYear()}-${pad(dt.getUTCMonth() + 1)}-${pad(dt.getUTCDate())}`;
 }
 
+function normalizeRatioParam(val: number): number {
+  return Math.abs(val) > 1 ? val / 100 : val;
+}
+
 export function computeDssCommandCenter(
   db: DatabaseState,
   maDot: string,
@@ -321,15 +317,17 @@ export function computeDssCommandCenter(
     dss1Mode?: 'REPORT_SAMPLE' | 'LIVE_DB';
     predictedAttendanceRate?: number;
     referenceDate?: string;
-    /** Bật mô phỏng 1 đơn vị sát hạn (còn 2 ngày đến hạn) nhưng chưa nhận hồ sơ nào để trình diễn quy tắc Đỏ DSS1 */
     includeZeroReceiptNearDeadlineDemo?: boolean;
     historicalRecords?: HistoricalNhapHocYearRecord[];
   } = {}
 ): DssCommandCenterReport {
+  const rawWarn = getThamSoNumber(db.THAMSO, 'DSS1Vang', -10);
+  const rawCrit = getThamSoNumber(db.THAMSO, 'DSS1Do', -25);
+
   const thresholds: DssActiveThresholds = {
     daNhanLimitDays: getThamSoNumber(
       db.THAMSO,
-      'HAN_XU_LY_DA_NHAN_NGAY',
+      'NgayQuaHanDaNhan',
       DSS2_DA_NHAN_LIMIT_DAYS
     ),
     choBoSungLimitDays: getThamSoNumber(
@@ -337,24 +335,34 @@ export function computeDssCommandCenter(
       'HAN_BO_SUNG_GIAY_TO_NGAY',
       DSS2_CHO_BO_SUNG_LIMIT_DAYS
     ),
-    dss1WarningRatio: getThamSoNumber(db.THAMSO, 'DSS1_NGUONG_VANG', -0.1),
-    dss1CriticalRatio: getThamSoNumber(db.THAMSO, 'DSS1_NGUONG_DO', -0.25),
+    dss1WarningRatio: normalizeRatioParam(rawWarn),
+    dss1CriticalRatio: normalizeRatioParam(rawCrit),
     dss1DeadlineNoReceiptDays: DSS1_DEADLINE_NO_RECEIPT_DAYS,
     dss3MinSourceRatio: getThamSoNumber(
       db.THAMSO,
-      'DSS3_NGUONG_NGUON_TUYEN',
+      'DSS3Min',
       DSS3_MIN_SOURCE_RATIO
     ),
-    dss5BufferFactor: getThamSoNumber(db.THAMSO, 'DSS5_HE_SO_DU_PHONG', 1.2),
-    priorityReductionThreshold: getThamSoNumber(
-      db.THAMSO,
-      'NGUONG_GIAM_UU_TIEN',
-      22.5
-    ),
+    dss5BufferFactor: getThamSoNumber(db.THAMSO, 'HeSoDuBi', 1.2),
+    priorityReductionThreshold: getThamSoNumber(db.THAMSO, 'NguongGiamUT', 22.5),
   };
 
+  const dbHistory: HistoricalNhapHocYearRecord[] =
+    db.LICHSU_NHAPHOC && db.LICHSU_NHAPHOC.length > 0
+      ? db.LICHSU_NHAPHOC.map((r) => ({
+          NamTS: r.NamTS,
+          MaNganh: r.MaNganh,
+          SoTrungTuyen: r.ChiTieu,
+          SoDenNhapHoc: r.SoNhapHoc,
+          TyLeDenNhapHoc:
+            r.ChiTieu > 0
+              ? Math.round((r.SoNhapHoc / r.ChiTieu) * 10000) / 10000
+              : 0.85,
+        }))
+      : SEED_HISTORICAL_NHAPHOC_3Y;
+
   const dss5MovingAvg = compute3YearMovingAverageP(
-    options.historicalRecords ?? SEED_HISTORICAL_NHAPHOC_3Y
+    options.historicalRecords ?? dbHistory
   );
   const suggestedAttendanceRate3Yr = dss5MovingAvg.overallMovingAvgP;
 
@@ -371,7 +379,7 @@ export function computeDssCommandCenter(
   const tsMap = new Map(db.THISINH_CB.map((t) => [t.MaTS, t]));
   const dvMap = new Map(db.DONVI_ST.map((d) => [d.MaDV, d]));
 
-  // DSS1: Kế hoạch vs Thực tế theo Đơn vị Sơ tuyển (+ quy tắc Đỏ nếu còn ≤3 ngày đến hạn mà chưa nhận)
+  // DSS1
   const dss1Rows: Dss1UnitDeviationRow[] = db.DONVI_ST.map((dv) => {
     const plan = db.KEHOACH_TIEPNHAN.find((k) => k.MaDot === maDot && k.MaDV === dv.MaDV);
     const liveActual = dotHosos.filter((h) => h.MaDV === dv.MaDV).length;
@@ -404,7 +412,7 @@ export function computeDssCommandCenter(
     return {
       MaDV: dv.MaDV,
       TenDV: dv.TenDV,
-      Tinh: dv.Tinh,
+      Tinh: getTinhName(db.TINH, dv.MaTinh),
       HanGui: hanGui,
       daysToDeadline,
       keHoach,
@@ -451,56 +459,61 @@ export function computeDssCommandCenter(
   const totalTT = dss1Rows.reduce((s, r) => s + r.thucTe, 0);
   const totalRatio = totalKH > 0 ? (totalTT - totalKH) / totalKH : 0;
 
-  // DSS2: Hồ sơ DA_NHAN quá hạn hoặc CHO_BO_SUNG quá hạn (đọc từ THAMSO & Ngày hệ thống giả lập)
+  // DSS2 (đọc hạn bổ sung từ PHIEU_BOSUNG cho CHO_BO_SUNG)
   const dss2Overdue: Dss2OverdueRecord[] = [];
   for (const hs of dotHosos) {
     if (hs.TrangThai !== 'DA_NHAN' && hs.TrangThai !== 'CHO_BO_SUNG') continue;
     const ts = tsMap.get(hs.MaTS);
     const dv = dvMap.get(hs.MaDV);
-    const elapsedDays = diffDaysIso(hs.NgayNhan, referenceDate);
+    const missingLabels = getHosoMissingDocLabels(db, hs.MaHS);
 
-    if (hs.TrangThai === 'DA_NHAN' && elapsedDays > thresholds.daNhanLimitDays) {
-      dss2Overdue.push({
-        MaHS: hs.MaHS,
-        MaTS: hs.MaTS,
-        HoTen: ts?.HoTen ?? hs.MaTS,
-        MaDV: hs.MaDV,
-        TenDV: dv?.TenDV ?? hs.MaDV,
-        MaNganh: hs.MaNganh,
-        TrangThai: 'DA_NHAN',
-        NgayNhan: hs.NgayNhan,
-        hanXuLy: addDaysIso(hs.NgayNhan, thresholds.daNhanLimitDays),
-        soNgayQuaHan: elapsedDays - thresholds.daNhanLimitDays,
-        lyDoCanhBao: `Tồn đọng DA_NHAN ${elapsedDays} ngày (quá hạn chuẩn ${thresholds.daNhanLimitDays} ngày theo THAMSO)`,
-        giayToThieu: hs.GiayToThieu ?? [],
-      });
-    } else if (
-      hs.TrangThai === 'CHO_BO_SUNG' &&
-      elapsedDays > thresholds.choBoSungLimitDays
-    ) {
-      dss2Overdue.push({
-        MaHS: hs.MaHS,
-        MaTS: hs.MaTS,
-        HoTen: ts?.HoTen ?? hs.MaTS,
-        MaDV: hs.MaDV,
-        TenDV: dv?.TenDV ?? hs.MaDV,
-        MaNganh: hs.MaNganh,
-        TrangThai: 'CHO_BO_SUNG',
-        NgayNhan: hs.NgayNhan,
-        hanXuLy: addDaysIso(hs.NgayNhan, thresholds.choBoSungLimitDays),
-        soNgayQuaHan: elapsedDays - thresholds.choBoSungLimitDays,
-        lyDoCanhBao: `Quá hạn bổ sung giấy tờ ${elapsedDays - thresholds.choBoSungLimitDays} ngày (hạn ${thresholds.choBoSungLimitDays} ngày kể từ ${hs.NgayNhan})`,
-        giayToThieu: hs.GiayToThieu ?? [],
-      });
+    if (hs.TrangThai === 'DA_NHAN') {
+      const elapsedDays = diffDaysIso(hs.NgayNhan, referenceDate);
+      if (elapsedDays > thresholds.daNhanLimitDays) {
+        dss2Overdue.push({
+          MaHS: hs.MaHS,
+          MaTS: hs.MaTS,
+          HoTen: ts?.HoTen ?? String(hs.MaTS),
+          MaDV: hs.MaDV,
+          TenDV: dv?.TenDV ?? hs.MaDV,
+          MaNganh: hs.MaNganh,
+          TrangThai: 'DA_NHAN',
+          NgayNhan: hs.NgayNhan,
+          hanXuLy: addDaysIso(hs.NgayNhan, thresholds.daNhanLimitDays),
+          soNgayQuaHan: elapsedDays - thresholds.daNhanLimitDays,
+          lyDoCanhBao: `Tồn đọng DA_NHAN ${elapsedDays} ngày (quá hạn chuẩn ${thresholds.daNhanLimitDays} ngày theo THAMSO)`,
+          giayToThieu: missingLabels,
+        });
+      }
+    } else if (hs.TrangThai === 'CHO_BO_SUNG') {
+      const phieu = getOpenPhieuBoSung(db, hs.MaHS);
+      const deadline = phieu?.HanBoSung ?? addDaysIso(hs.NgayNhan, thresholds.choBoSungLimitDays);
+      const overdueDays = diffDaysIso(deadline, referenceDate);
+      if (overdueDays > 0) {
+        dss2Overdue.push({
+          MaHS: hs.MaHS,
+          MaTS: hs.MaTS,
+          HoTen: ts?.HoTen ?? String(hs.MaTS),
+          MaDV: hs.MaDV,
+          TenDV: dv?.TenDV ?? hs.MaDV,
+          MaNganh: hs.MaNganh,
+          TrangThai: 'CHO_BO_SUNG',
+          NgayNhan: hs.NgayNhan,
+          hanXuLy: deadline,
+          soNgayQuaHan: overdueDays,
+          lyDoCanhBao: `Quá hạn bổ sung giấy tờ ${overdueDays} ngày (hạn PHIEU_BOSUNG: ${deadline})`,
+          giayToThieu: missingLabels,
+        });
+      }
     }
   }
   dss2Overdue.sort((a, b) => b.soNgayQuaHan - a.soNgayQuaHan);
 
-  // DSS3: Tỷ lệ nguồn tuyển = Số hồ sơ đủ ĐK xét / Chỉ tiêu theo từng ngành
+  // DSS3
   const dss3SourceRatios: Dss3SourceRatioRow[] = db.NGANH.map((ng) => {
     const chiTieu = dotChiTieus
       .filter((c) => c.MaNganh === ng.MaNganh)
-      .reduce((s, c) => s + c.SoChiTieu, 0);
+      .reduce((s, c) => s + c.SoLuong, 0);
     const soHoSoDuDkXet = dotHosos.filter(
       (h) => h.MaNganh === ng.MaNganh && QUALIFIED_FOR_SELECTION.has(h.TrangThai)
     ).length;
@@ -520,11 +533,11 @@ export function computeDssCommandCenter(
     };
   });
 
-  // DSS5: Đề xuất số lượng thí sinh dự bị = ceil(Chỉ tiêu * (1 - p) * heSoDuPhong)
+  // DSS5
   const dss5Suggestions: Dss5ReserveSuggestionRow[] = db.NGANH.map((ng) => {
     const chiTieu = dotChiTieus
       .filter((c) => c.MaNganh === ng.MaNganh)
-      .reduce((s, c) => s + c.SoChiTieu, 0);
+      .reduce((s, c) => s + c.SoLuong, 0);
     const duKienDenNhapHoc = Math.floor(chiTieu * predictedAttendanceRate);
     const duBiCanChuanBi = computeReserveNeeded(
       chiTieu,
@@ -550,11 +563,11 @@ export function computeDssCommandCenter(
     };
   });
 
-  // DSS6: Tiến độ nhập học thời gian thực
+  // DSS6
   const dss6Progress: Dss6EnrollmentProgressRow[] = db.NGANH.map((ng) => {
     const chiTieu = dotChiTieus
       .filter((c) => c.MaNganh === ng.MaNganh)
-      .reduce((s, c) => s + c.SoChiTieu, 0);
+      .reduce((s, c) => s + c.SoLuong, 0);
     const ngHosos = dotHosos.filter((h) => h.MaNganh === ng.MaNganh);
     const daNhapHoc = ngHosos.filter((h) => h.TrangThai === 'DA_NHAP_HOC').length;
     const choPhucTra = ngHosos.filter((h) => h.TrangThai === 'CHO_PHUC_TRA').length;

@@ -9,9 +9,6 @@ export const OFFLINE_STALE_HOURS_THRESHOLD = 24;
 
 let opCounter = 0;
 
-/**
- * Sinh mã thao tác duy nhất toàn cục cho cơ chế chống trùng lặp (Idempotency).
- */
 export function generateUniqueOperationId(devicePrefix = 'OP'): string {
   opCounter += 1;
   const ts = Date.now().toString(36).toUpperCase();
@@ -23,9 +20,23 @@ export function generateUniqueOperationId(devicePrefix = 'OP'): string {
   return `${devicePrefix}-${ts}-${seq}-${rand}`;
 }
 
-/**
- * Kiểm tra cảnh báo quá 24 giờ chưa đồng bộ dữ liệu ngoại tuyến.
- */
+function deterministicHex64(seed: string): string {
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let i = 0; i < seed.length; i += 1) {
+    const ch = seed.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  let out = '';
+  for (let round = 0; round < 8; round += 1) {
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    out += (h1 >>> 0).toString(16).padStart(8, '0');
+  }
+  return out.slice(0, 64);
+}
+
 export function checkUnsyncedOver24Hours(
   lastSyncedAtMs: number,
   nowMs: number = Date.now(),
@@ -39,11 +50,6 @@ export function checkUnsyncedOver24Hours(
   };
 }
 
-/**
- * Rào chắn nghiệp vụ khi vận hành ở chế độ Ngoại tuyến (Offline):
- * - Cấm xét tuyển bổ sung (DU_BI -> TRUNG_TUYEN) để tránh cấp trùng chỉ tiêu.
- * - Cấm sửa dữ liệu đã khóa (mốc kế hoạch hoặc điểm chuẩn đã khóa).
- */
 export function validateOfflineOperationPolicy(
   isOffline: boolean,
   actionType: 'NHAP_HOC_UPDATE' | 'XET_TUYEN_BO_SUNG' | 'SUA_DU_LIEU_DA_KHOA',
@@ -77,12 +83,25 @@ export interface SyncApplyResult {
   message: string;
 }
 
-/**
- * Áp dụng 1 thao tác ngoại tuyến lên bảng NHAPHOC phía máy chủ:
- * 1. Idempotency: Nếu operationId đã được xử lý -> bỏ qua (DUPLICATE_SKIPPED), không sinh trùng, không tăng phiên bản.
- * 2. Optimistic Locking: Nếu baseVersion !== server.PhienBan -> phát hiện XUNG ĐỘT (CONFLICT) và trả về bản máy chủ để Trưởng bàn so sánh 2 bản cạnh nhau.
- * 3. Thành công: cập nhật NHAPHOC, tăng PhienBan = serverVersion + 1, lưu MaThaoTacCuoi = operationId.
- */
+export function parseRowVersionNumber(pb?: string | number): number {
+  if (typeof pb === 'number' && Number.isFinite(pb)) return pb;
+  if (typeof pb === 'string') {
+    const trimmed = pb.trim();
+    if (trimmed.toLowerCase().startsWith('0x')) {
+      const n = Number.parseInt(trimmed.slice(2), 16);
+      return Number.isFinite(n) && n > 0 ? n : 1;
+    }
+    const n = Number.parseInt(trimmed, 10);
+    return Number.isFinite(n) && n > 0 ? n : 1;
+  }
+  return 1;
+}
+
+export function formatRowVersionHex(version: number): string {
+  const safe = Math.max(1, Math.floor(version));
+  return `0x${safe.toString(16).toUpperCase().padStart(16, '0')}`;
+}
+
 export function applyOfflineOperationToServer(
   nhapHocList: NHAPHOC[],
   appliedOperationIds: string[],
@@ -99,7 +118,7 @@ export function applyOfflineOperationToServer(
   }
 
   const existing = nhapHocList.find((n) => n.MaHS === op.maHS);
-  const serverVersion = existing?.PhienBan ?? 1;
+  const serverVersion = parseRowVersionNumber(existing?.PhienBan);
 
   if (existing && op.baseVersion !== serverVersion) {
     return {
@@ -107,45 +126,62 @@ export function applyOfflineOperationToServer(
       nextNhapHocList: nhapHocList,
       nextAppliedOperationIds: appliedOperationIds,
       serverSnapshot: existing,
-      message: `Xung đột phiên bản trên ${op.maHS}: máy ngoại tuyến gửi từ v${op.baseVersion}, nhưng máy chủ đã ở v${serverVersion} (cập nhật bởi ${existing.NguoiSua} lúc ${existing.NgaySua}). Cần Trưởng bàn chọn bản giữ lại.`,
+      message: `Xung đột phiên bản trên ${op.maHS}: máy ngoại tuyến gửi từ v${op.baseVersion}, nhưng máy chủ đã ở v${serverVersion} (cập nhật bởi ND#${existing.NguoiSua ?? existing.NguoiTao} lúc ${existing.NgaySua ?? existing.NgayTao}). Cần Trưởng bàn chọn bản giữ lại.`,
     };
   }
 
+  const nextDoiChieu = op.payload.KQDoiChieu ?? existing?.KQDoiChieu;
+  const nextThamTra = op.payload.KQThamTra ?? existing?.KQThamTra;
+  const nextKham = op.payload.KQKham ?? existing?.KQKham;
+
   const derived = deriveEnrollmentOutcome({
-    KetQuaHoSoGoc: op.payload.KetQuaHoSoGoc,
-    KetQuaThamTra: op.payload.KetQuaThamTra,
-    KetQuaPhucTra: op.payload.KetQuaPhucTra,
+    KQDoiChieu: nextDoiChieu,
+    KQThamTra: nextThamTra,
+    KQKham: nextKham,
     isNoShow: Boolean(op.payload.isNoShow),
   });
 
   const nextVersion = existing ? serverVersion + 1 : 1;
+  const mac = deterministicHex64(
+    `NHAPHOC|${op.maHS}|${nextDoiChieu ?? ''}|${nextThamTra ?? ''}|${nextKham ?? ''}|${nextVersion}|${op.operationId}`
+  );
+
   const updatedRecord: NHAPHOC = existing
     ? {
         ...existing,
         NgayDen: op.payload.NgayDen || existing.NgayDen,
-        KetQuaHoSoGoc: op.payload.KetQuaHoSoGoc,
-        KetQuaThamTra: op.payload.KetQuaThamTra,
-        KetQuaPhucTra: op.payload.KetQuaPhucTra,
+        KQDoiChieu: nextDoiChieu,
+        KQThamTra: nextThamTra,
+        NguoiThamTra: op.payload.KQThamTra ? op.actorMaND : existing.NguoiThamTra,
+        NgayThamTra: op.payload.KQThamTra ? nowStamp : existing.NgayThamTra,
+        KQKham: nextKham,
+        NguoiKham: op.payload.KQKham ? op.actorMaND : existing.NguoiKham,
+        NgayKham: op.payload.KQKham ? nowStamp : existing.NgayKham,
+        LyDo: op.payload.LyDo ?? existing.LyDo,
         TrangThai: derived.nhapHocStatus,
         PhienBan: nextVersion,
-        MaThaoTacCuoi: op.operationId,
         NguoiSua: op.actorMaND,
         NgaySua: nowStamp,
+        MaKiemTra: mac,
       }
     : {
         MaHS: op.maHS,
         NgayDen: op.payload.NgayDen,
-        KetQuaHoSoGoc: op.payload.KetQuaHoSoGoc,
-        KetQuaThamTra: op.payload.KetQuaThamTra,
-        KetQuaPhucTra: op.payload.KetQuaPhucTra,
+        KQDoiChieu: nextDoiChieu,
+        KQThamTra: nextThamTra,
+        NguoiThamTra: op.payload.KQThamTra ? op.actorMaND : undefined,
+        NgayThamTra: op.payload.KQThamTra ? nowStamp : undefined,
+        KQKham: nextKham,
+        NguoiKham: op.payload.KQKham ? op.actorMaND : undefined,
+        NgayKham: op.payload.KQKham ? nowStamp : undefined,
+        LyDo: op.payload.LyDo,
         TrangThai: derived.nhapHocStatus,
         PhienBan: 1,
-        MaThaoTacCuoi: op.operationId,
         NguoiTao: op.actorMaND,
         NgayTao: nowStamp,
         NguoiSua: op.actorMaND,
         NgaySua: nowStamp,
-        MaKiemTra: `OFFLINE-MAC-${op.operationId}`,
+        MaKiemTra: mac,
       };
 
   const nextNhapHocList = existing
@@ -161,17 +197,12 @@ export function applyOfflineOperationToServer(
   };
 }
 
-/**
- * Trưởng bàn giải quyết xung đột 2 phiên bản:
- * - KEEP_SERVER: Giữ nguyên bản hiện hành trên máy chủ, đánh dấu thao tác ngoại tuyến đã xử lý.
- * - APPLY_OFFLINE: Áp dụng bản từ máy ngoại tuyến đè lên máy chủ và tăng PhienBan lên serverVersion + 1.
- */
 export function resolveConflictSelection(
   nhapHocList: NHAPHOC[],
   appliedOperationIds: string[],
   conflictOp: OfflineSyncOperation,
   choice: 'KEEP_SERVER' | 'APPLY_OFFLINE',
-  resolverMaND: string,
+  resolverMaND: number,
   nowStamp: string
 ): {
   nextNhapHocList: NHAPHOC[];
@@ -180,7 +211,7 @@ export function resolveConflictSelection(
   summary: string;
 } {
   const existing = nhapHocList.find((n) => n.MaHS === conflictOp.maHS);
-  const serverVersion = existing?.PhienBan ?? 1;
+  const serverVersion = parseRowVersionNumber(existing?.PhienBan);
   const nextApplied = appliedOperationIds.includes(conflictOp.operationId)
     ? appliedOperationIds
     : [...appliedOperationIds, conflictOp.operationId];
@@ -190,28 +221,41 @@ export function resolveConflictSelection(
       nextNhapHocList: nhapHocList,
       nextAppliedOperationIds: nextApplied,
       resolvedRecord: existing,
-      summary: `Trưởng bàn (${resolverMaND}) chọn GIỮ BẢN MÁY CHỦ (v${serverVersion}) cho ${conflictOp.maHS}, bỏ qua bản ngoại tuyến ${conflictOp.operationId}.`,
+      summary: `Trưởng bàn (ND#${resolverMaND}) chọn GIỮ BẢN MÁY CHỦ (v${serverVersion}) cho ${conflictOp.maHS}, bỏ qua bản ngoại tuyến ${conflictOp.operationId}.`,
     };
   }
 
+  const nextDoiChieu = conflictOp.payload.KQDoiChieu ?? existing.KQDoiChieu;
+  const nextThamTra = conflictOp.payload.KQThamTra ?? existing.KQThamTra;
+  const nextKham = conflictOp.payload.KQKham ?? existing.KQKham;
+
   const derived = deriveEnrollmentOutcome({
-    KetQuaHoSoGoc: conflictOp.payload.KetQuaHoSoGoc,
-    KetQuaThamTra: conflictOp.payload.KetQuaThamTra,
-    KetQuaPhucTra: conflictOp.payload.KetQuaPhucTra,
+    KQDoiChieu: nextDoiChieu,
+    KQThamTra: nextThamTra,
+    KQKham: nextKham,
     isNoShow: Boolean(conflictOp.payload.isNoShow),
   });
   const nextVersion = serverVersion + 1;
+  const mac = deterministicHex64(
+    `NHAPHOC|RESOLVE|${conflictOp.maHS}|${nextDoiChieu ?? ''}|${nextThamTra ?? ''}|${nextKham ?? ''}|${nextVersion}`
+  );
+
   const resolvedRecord: NHAPHOC = {
     ...existing,
     NgayDen: conflictOp.payload.NgayDen || existing.NgayDen,
-    KetQuaHoSoGoc: conflictOp.payload.KetQuaHoSoGoc,
-    KetQuaThamTra: conflictOp.payload.KetQuaThamTra,
-    KetQuaPhucTra: conflictOp.payload.KetQuaPhucTra,
+    KQDoiChieu: nextDoiChieu,
+    KQThamTra: nextThamTra,
+    NguoiThamTra: conflictOp.payload.KQThamTra ? resolverMaND : existing.NguoiThamTra,
+    NgayThamTra: conflictOp.payload.KQThamTra ? nowStamp : existing.NgayThamTra,
+    KQKham: nextKham,
+    NguoiKham: conflictOp.payload.KQKham ? resolverMaND : existing.NguoiKham,
+    NgayKham: conflictOp.payload.KQKham ? nowStamp : existing.NgayKham,
+    LyDo: conflictOp.payload.LyDo ?? existing.LyDo,
     TrangThai: derived.nhapHocStatus,
     PhienBan: nextVersion,
-    MaThaoTacCuoi: conflictOp.operationId,
     NguoiSua: resolverMaND,
     NgaySua: nowStamp,
+    MaKiemTra: mac,
   };
 
   return {
@@ -220,7 +264,7 @@ export function resolveConflictSelection(
     ),
     nextAppliedOperationIds: nextApplied,
     resolvedRecord,
-    summary: `Trưởng bàn (${resolverMaND}) chọn ÁP DỤNG BẢN MÁY NGOẠI TUYẾN (${conflictOp.deviceLabel} · ${conflictOp.operationId}) cho ${conflictOp.maHS}, nâng lên v${nextVersion}.`,
+    summary: `Trưởng bàn (ND#${resolverMaND}) chọn ÁP DỤNG BẢN MÁY NGOẠI TUYẾN (${conflictOp.deviceLabel} · ${conflictOp.operationId}) cho ${conflictOp.maHS}, nâng lên v${nextVersion}.`,
   };
 }
 
@@ -229,7 +273,7 @@ export function createOfflineOperation(params: {
   baseVersion: number;
   payload: OfflineNhapHocPayload;
   deviceLabel: string;
-  actorMaND: string;
+  actorMaND: number;
   actorName: string;
   createdAt: string;
   operationId?: string;

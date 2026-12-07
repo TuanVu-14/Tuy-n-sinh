@@ -12,7 +12,10 @@ import {
   Zap,
 } from 'lucide-react';
 import type { NHAPHOC, OfflineSyncOperation } from '../../../types/schema';
-import { LABELS_KETQUA_KIEMTRA } from '../../../types/schema';
+import {
+  LABELS_KETQUA_DATKHONG,
+  LABELS_KETQUA_DOICHIEU,
+} from '../../../types/schema';
 
 interface OfflineSyncPanelProps {
   isOfflineMode: boolean;
@@ -198,9 +201,9 @@ export function OfflineSyncPanel({
       {conflictOps.map((op) => {
         const serverRec = nhMap.get(op.maHS) ?? op.conflictServerSnapshot;
         const serverVer = serverRec?.PhienBan ?? 1;
-        const diffHoSo = serverRec && serverRec.KetQuaHoSoGoc !== op.payload.KetQuaHoSoGoc;
-        const diffThamTra = serverRec && serverRec.KetQuaThamTra !== op.payload.KetQuaThamTra;
-        const diffPhucTra = serverRec && serverRec.KetQuaPhucTra !== op.payload.KetQuaPhucTra;
+        const diffHoSo = serverRec && serverRec.KQDoiChieu !== op.payload.KQDoiChieu;
+        const diffThamTra = serverRec && serverRec.KQThamTra !== op.payload.KQThamTra;
+        const diffPhucTra = serverRec && serverRec.KQKham !== op.payload.KQKham;
         const diffNgayDen = serverRec && serverRec.NgayDen !== op.payload.NgayDen;
 
         return (
@@ -247,21 +250,21 @@ export function OfflineSyncPanel({
                       <span className="font-mono font-semibold">{serverRec?.NgayDen || 'Chưa đến'}</span>
                     </div>
                     <div className={`flex justify-between p-1.5 rounded ${diffHoSo ? 'bg-[#FEF3C7]' : ''}`}>
-                      <span className="text-[#55665C]">Hồ sơ gốc:</span>
+                      <span className="text-[#55665C]">Đối chiếu hồ sơ gốc:</span>
                       <span className="font-semibold">
-                        {serverRec ? LABELS_KETQUA_KIEMTRA[serverRec.KetQuaHoSoGoc] : '—'}
+                        {serverRec?.KQDoiChieu ? LABELS_KETQUA_DOICHIEU[serverRec.KQDoiChieu] : 'Chưa kiểm tra'}
                       </span>
                     </div>
                     <div className={`flex justify-between p-1.5 rounded ${diffThamTra ? 'bg-[#FEF3C7]' : ''}`}>
                       <span className="text-[#55665C]">Thẩm tra lý lịch:</span>
                       <span className="font-semibold">
-                        {serverRec ? LABELS_KETQUA_KIEMTRA[serverRec.KetQuaThamTra] : '—'}
+                        {serverRec?.KQThamTra ? LABELS_KETQUA_DATKHONG[serverRec.KQThamTra] : 'Chưa kiểm tra'}
                       </span>
                     </div>
                     <div className={`flex justify-between p-1.5 rounded ${diffPhucTra ? 'bg-[#FEF3C7]' : ''}`}>
-                      <span className="text-[#55665C]">Phúc tra sức khỏe:</span>
+                      <span className="text-[#55665C]">Khám phúc tra sức khỏe:</span>
                       <span className="font-semibold">
-                        {serverRec ? LABELS_KETQUA_KIEMTRA[serverRec.KetQuaPhucTra] : '—'}
+                        {serverRec?.KQKham ? LABELS_KETQUA_DATKHONG[serverRec.KQKham] : 'Chưa kiểm tra'}
                       </span>
                     </div>
                     <div className="flex justify-between p-1.5 text-[11px] text-[#55665C] border-t border-[#E2EAE5]">
@@ -296,21 +299,21 @@ export function OfflineSyncPanel({
                       <span className="font-mono font-semibold">{op.payload.NgayDen || 'Chưa đến'}</span>
                     </div>
                     <div className={`flex justify-between p-1.5 rounded ${diffHoSo ? 'bg-[#FEE2E2]' : ''}`}>
-                      <span className="text-[#55665C]">Hồ sơ gốc:</span>
+                      <span className="text-[#55665C]">Đối chiếu hồ sơ gốc:</span>
                       <span className="font-semibold">
-                        {LABELS_KETQUA_KIEMTRA[op.payload.KetQuaHoSoGoc]}
+                        {op.payload.KQDoiChieu ? LABELS_KETQUA_DOICHIEU[op.payload.KQDoiChieu] : 'Chưa kiểm tra'}
                       </span>
                     </div>
                     <div className={`flex justify-between p-1.5 rounded ${diffThamTra ? 'bg-[#FEE2E2]' : ''}`}>
                       <span className="text-[#55665C]">Thẩm tra lý lịch:</span>
                       <span className="font-semibold">
-                        {LABELS_KETQUA_KIEMTRA[op.payload.KetQuaThamTra]}
+                        {op.payload.KQThamTra ? LABELS_KETQUA_DATKHONG[op.payload.KQThamTra] : 'Chưa kiểm tra'}
                       </span>
                     </div>
                     <div className={`flex justify-between p-1.5 rounded ${diffPhucTra ? 'bg-[#FEE2E2]' : ''}`}>
-                      <span className="text-[#55665C]">Phúc tra sức khỏe:</span>
+                      <span className="text-[#55665C]">Khám phúc tra sức khỏe:</span>
                       <span className="font-semibold">
-                        {LABELS_KETQUA_KIEMTRA[op.payload.KetQuaPhucTra]}
+                        {op.payload.KQKham ? LABELS_KETQUA_DATKHONG[op.payload.KQKham] : 'Chưa kiểm tra'}
                       </span>
                     </div>
                     <div className="flex justify-between p-1.5 text-[11px] text-[#55665C] border-t border-[#FDE68A]">

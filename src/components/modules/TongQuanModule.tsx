@@ -1,9 +1,10 @@
 import React, { useMemo } from 'react';
 import { ArrowRight } from 'lucide-react';
 import type { DatabaseState, MenuKey, NGUOIDUNG } from '../../types/schema';
-import type { RolePermissions } from '../../utils/rbac';
+import type { RolePermissionSet } from '../../utils/rbac';
 import { computeDssCommandCenter } from '../../utils/dssEngine';
 import { filterHosoByRoleScope, isScoreOnlyScopedRole } from '../../utils/rbac';
+import { getOpenPhieuBoSung } from '../../utils/schemaHelpers';
 import {
   EmptyTableRow,
   PageHeader,
@@ -15,7 +16,7 @@ import {
 interface TongQuanModuleProps {
   db: DatabaseState;
   currentUser: NGUOIDUNG;
-  permissions: RolePermissions;
+  permissions: RolePermissionSet;
   systemDate: string;
   onNavigateMenu: (menu: MenuKey) => void;
 }
@@ -49,7 +50,7 @@ export function TongQuanModule({
   );
 
   const kpis = useMemo(() => {
-    const daNhan = scopedHoso.filter((h) => h.TrangThai !== 'DA_HUY').length;
+    const daNhan = scopedHoso.filter((h) => h.TrangThai !== 'KHOI_TAO').length;
     const hopLe = scopedHoso.filter((h) =>
       [
         'HOP_LE',
@@ -97,10 +98,12 @@ export function TongQuanModule({
         const pa = priorityOrder.indexOf(a.TrangThai);
         const pb = priorityOrder.indexOf(b.TrangThai);
         if (pa !== pb) return pa - pb;
-        return (a.HanBoSung ?? a.NgayNhan).localeCompare(b.HanBoSung ?? b.NgayNhan);
+        const da = getOpenPhieuBoSung(db, a.MaHS)?.HanBoSung ?? a.NgayNhan;
+        const dbDate = getOpenPhieuBoSung(db, b.MaHS)?.HanBoSung ?? b.NgayNhan;
+        return da.localeCompare(dbDate);
       })
       .slice(0, 5);
-  }, [scopedHoso]);
+  }, [db, scopedHoso]);
 
   const primaryAction = permissions.canReceiveApplication
     ? { label: 'Tiếp nhận', menu: 'ho_so' as MenuKey }
@@ -248,7 +251,7 @@ export function TongQuanModule({
                           {dvMap.get(h.MaDV) ?? h.MaDV}
                         </td>
                         <td className="py-2.5 px-3 text-right font-mono text-[12px] text-[#4B5563] whitespace-nowrap tabular-nums">
-                          {formatDateVN(h.HanBoSung ?? h.NgayNhan)}
+                          {formatDateVN(getOpenPhieuBoSung(db, h.MaHS)?.HanBoSung ?? h.NgayNhan)}
                         </td>
                         <td className="py-2.5 px-3 whitespace-nowrap">
                           <StatusChip status={h.TrangThai} compact />

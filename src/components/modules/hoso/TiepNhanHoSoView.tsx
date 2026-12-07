@@ -4,10 +4,11 @@ import type { ReceivedApplicationSummary } from '../../../hooks/useAdmissionStor
 import type {
   DatabaseState,
   GioiTinh,
+  PhanLoaiSucKhoe,
   ToHopXetTuyen,
-  VungTuyenSinh,
 } from '../../../types/schema';
 import { LABELS_GIOITINH, LABELS_VUNG } from '../../../types/schema';
+import { hmacSha256Hex } from '../../../utils/crypto';
 import {
   type IntakeCandidateDraft,
   type IntakeValidationResult,
@@ -19,7 +20,7 @@ import {
   evaluateIntakeRulesAsync,
   validateBatchDispatchCount,
 } from '../../../utils/intakeValidation';
-import { hmacSha256Hex } from '../../../utils/crypto';
+import type { BatchIntakeRowInput, SingleIntakeInput } from '../HoSoModule';
 import { EmptyTableRow, ErrorBanner, FieldError, StatusChip, TabBar, UI } from '../../ui/AdminUi';
 import { PrintDocumentModal, type PrintDocumentType } from './PrintDocumentModal';
 
@@ -29,14 +30,26 @@ interface TiepNhanHoSoViewProps {
   systemDate: string;
   canReceive: boolean;
   onReceiveSingle: (
-    draft: IntakeCandidateDraft
-  ) => Promise<{ ok: boolean; error?: string; received?: ReceivedApplicationSummary }>;
+    input: SingleIntakeInput
+  ) => Promise<{ ok: true; summary: ReceivedApplicationSummary } | { ok: false; error: string }>;
   onReceiveBatch: (
-    drafts: IntakeCandidateDraft[],
-    batchFileName: string,
-    declaredDispatchCount?: number
-  ) => Promise<ReceivedApplicationSummary[]>;
+    maDot: string,
+    maDV: string,
+    soCongVan: string,
+    rows: BatchIntakeRowInput[]
+  ) => Promise<{
+    accepted: ReceivedApplicationSummary[];
+    rejected: Array<{ row: number; reason: string }>;
+  }>;
   onInspectCreated: (maHS: string) => void;
+}
+
+function splitTotalToThreeSubjects(total: number): [number, number, number] {
+  const clamped = Math.max(0, Math.min(30, Number.isFinite(total) ? total : 0));
+  const m1 = Math.min(10, Math.round((clamped / 3) * 100) / 100);
+  const m2 = Math.min(10, Math.round((clamped / 3) * 100) / 100);
+  const m3 = Math.max(0, Math.min(10, Math.round((clamped - m1 - m2) * 100) / 100));
+  return [m1, m2, m3];
 }
 
 export function TiepNhanHoSoView({
@@ -49,36 +62,36 @@ export function TiepNhanHoSoView({
   onInspectCreated,
 }: TiepNhanHoSoViewProps) {
   const requiredDocs = useMemo(() => {
-    const fromDb = db.LOAIGIAYTO.filter((g) => g.BatBuoc)
-      .sort((a, b) => a.ThuTu - b.ThuTu)
-      .map((g) => ({ id: g.MaLoaiGT, label: g.TenLoaiGT }));
+    const fromDb = db.LOAIGIAYTO.filter((g) => g.BatBuoc === 1).map((g) => ({
+      id: g.MaLoaiGT,
+      label: g.TenLoaiGT,
+    }));
     return fromDb.length > 0 ? fromDb : REQUIRED_DOCUMENTS;
   }, [db.LOAIGIAYTO]);
 
-  // Top bar: Đợt · Đơn vị · Số công văn
   const [maDot, setMaDot] = useState(db.DOTTS[0]?.MaDot ?? 'DOT2026');
   const [maDV, setMaDV] = useState(db.DONVI_ST[0]?.MaDV ?? 'DV_A');
   const [soCongVan, setSoCongVan] = useState('128/CV-TSQSA');
   const [declaredDispatchCount, setDeclaredDispatchCount] = useState<number>(5);
 
-  // 2 tabs: Nhập từng hồ sơ | Nhập lô
   const [inputMode, setInputMode] = useState<'SINGLE' | 'BATCH'>('SINGLE');
 
-  // Single form state
   const [hoTen, setHoTen] = useState('');
   const [cccd, setCccd] = useState('');
   const [cccdHmac, setCccdHmac] = useState<string | null>(null);
   const [ngaySinh, setNgaySinh] = useState('2008-05-15');
-  const [gioiTinh, setGioiTinh] = useState<GioiTinh>('Nam');
-  const [vung, setVung] = useState<VungTuyenSinh>('MienBac');
+  const [gioiTinh, setGioiTinh] = useState<GioiTinh>('M');
+  const [maTinh, setMaTinh] = useState(db.TINH[0]?.MaTinh ?? 'HN');
+  const [maKV, setMaKV] = useState(db.KHUVUC_UT[1]?.MaKV ?? 'KV2');
+  const [maDT, setMaDT] = useState('');
   const [maNganh, setMaNganh] = useState(db.NGANH[0]?.MaNganh ?? 'CNTT');
-  const [toHop, setToHop] = useState<ToHopXetTuyen>('A00');
+  const [maToHop, setMaToHop] = useState<ToHopXetTuyen>('A00');
   const [diemXetTuyen, setDiemXetTuyen] = useState<string>('27.15');
   const [diaChi, setDiaChi] = useState('');
+  const [soDienThoai, setSoDienThoai] = useState('0987654321');
+  const [phanLoaiSK, setPhanLoaiSK] = useState<PhanLoaiSucKhoe>(1);
   const [sucKhoeDat, setSucKhoeDat] = useState(true);
-  const [sucKhoeMoTa, setSucKhoeMoTa] = useState('Loại 1');
   const [lyLichDat, setLyLichDat] = useState(true);
-  const [lyLichMoTa, setLyLichMoTa] = useState('Đạt yêu cầu');
   const [checkedDocIds, setCheckedDocIds] = useState<string[]>(() =>
     requiredDocs.map((d) => d.id)
   );
@@ -87,7 +100,6 @@ export function TiepNhanHoSoView({
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  // Batch state
   const [batchCounter, setBatchCounter] = useState(1);
   const [batchPreset, setBatchPreset] = useState<'STANDARD_5' | 'DECISION_8_COLS'>('STANDARD_5');
   const [simulatedBatch, setSimulatedBatch] = useState<SimulatedSignedBatchPackage | null>(null);
@@ -95,7 +107,6 @@ export function TiepNhanHoSoView({
     Array<{ rec: IntakeCandidateDraft; ev: IntakeValidationResult }>
   >([]);
 
-  // Recent received records for printing
   const [recentReceived, setRecentReceived] = useState<ReceivedApplicationSummary[]>([]);
   const [printPreview, setPrintPreview] = useState<{
     docType: PrintDocumentType;
@@ -135,19 +146,21 @@ export function TiepNhanHoSoView({
       HoTen: hoTen,
       NgaySinh: ngaySinh,
       GioiTinh: gioiTinh,
-      Vung: vung,
+      MaTinh: maTinh,
+      MaKV: maKV,
+      MaDT: maDT || undefined,
       MaDot: maDot,
       MaDV: maDV,
       SoCongVan: soCongVan,
       MaNganh: maNganh,
-      ToHop: toHop,
+      MaToHop: maToHop,
       DiemXetTuyen: parseFloat(diemXetTuyen),
       CCCD: cccd,
       DiaChi: diaChi,
-      SucKhoeDat: sucKhoeDat,
-      SucKhoeMoTa: sucKhoeMoTa,
+      SoDienThoai: soDienThoai,
+      PhanLoaiSK: phanLoaiSK,
+      SucKhoeDat: sucKhoeDat && phanLoaiSK <= 2,
       LyLichDat: lyLichDat,
-      LyLichMoTa: lyLichMoTa,
       CheckedDocIds: checkedDocIds,
       GhiChu: ghiChu,
     }),
@@ -160,16 +173,18 @@ export function TiepNhanHoSoView({
       gioiTinh,
       hoTen,
       lyLichDat,
-      lyLichMoTa,
+      maDT,
       maDV,
       maDot,
+      maKV,
       maNganh,
+      maTinh,
+      maToHop,
       ngaySinh,
+      phanLoaiSK,
       soCongVan,
+      soDienThoai,
       sucKhoeDat,
-      sucKhoeMoTa,
-      toHop,
-      vung,
     ]
   );
 
@@ -204,9 +219,7 @@ export function TiepNhanHoSoView({
   }, [db, simulatedBatch]);
 
   const allowedCombos = useMemo(() => {
-    const fromDb = db.NGANH_TOHOP.filter(
-      (nt) => nt.MaNganh === maNganh && nt.TrangThai === 'HoatDong'
-    ).map((nt) => nt.MaToHop);
+    const fromDb = db.NGANH_TOHOP.filter((nt) => nt.MaNganh === maNganh).map((nt) => nt.MaToHop);
     return fromDb.length > 0 ? fromDb : VALID_MAJOR_COMBINATIONS[maNganh] ?? ['A00', 'A01'];
   }, [db.NGANH_TOHOP, maNganh]);
 
@@ -242,22 +255,45 @@ export function TiepNhanHoSoView({
     setSubmitError(null);
     setIsSubmitting(true);
     try {
-      const res = await onReceiveSingle(currentDraft);
+      const [m1, m2, m3] = splitTotalToThreeSubjects(parseFloat(diemXetTuyen));
+      const res = await onReceiveSingle({
+        MaDot: maDot,
+        MaDV: maDV,
+        SoCongVan: soCongVan,
+        HoTen: hoTen,
+        NgaySinh: ngaySinh,
+        GioiTinh: gioiTinh,
+        SoCCCD: cccd.replace(/\s+/g, ''),
+        MaTinh: maTinh,
+        MaKV: maKV,
+        MaDT: maDT || undefined,
+        DiaChi: diaChi,
+        SoDienThoai: soDienThoai,
+        MaNganh: maNganh,
+        MaToHop: maToHop,
+        KQLyLich: lyLichDat ? 'DAT' : 'KHONG_DAT',
+        PhanLoaiSK: phanLoaiSK,
+        KQSucKhoe: sucKhoeDat && phanLoaiSK <= 2 ? 'DAT' : 'KHONG_DAT',
+        DiemMon1: m1,
+        DiemMon2: m2,
+        DiemMon3: m3,
+        GiayToCoSan: checkedDocIds,
+        GhiChu: ghiChu,
+      });
       if (!res.ok) {
         setSubmitError(res.error ?? 'Không thể lưu hồ sơ.');
         return;
       }
-      if (res.received) {
-        setRecentReceived((prev) => [res.received!, ...prev]);
-        setHoTen('');
-        setCccd('');
-        setDiaChi('');
-        setGhiChu('');
-        setTouched({});
-        setSucKhoeDat(true);
-        setLyLichDat(true);
-        setCheckedDocIds(requiredDocs.map((d) => d.id));
-      }
+      setRecentReceived((prev) => [res.summary, ...prev]);
+      setHoTen('');
+      setCccd('');
+      setDiaChi('');
+      setGhiChu('');
+      setTouched({});
+      setPhanLoaiSK(1);
+      setSucKhoeDat(true);
+      setLyLichDat(true);
+      setCheckedDocIds(requiredDocs.map((d) => d.id));
     } finally {
       setIsSubmitting(false);
     }
@@ -280,20 +316,44 @@ export function TiepNhanHoSoView({
   };
 
   const batchCountCheck = simulatedBatch
-    ? validateBatchDispatchCount(declaredDispatchCount, simulatedBatch.records.length)
+    ? validateBatchDispatchCount(simulatedBatch.records.length, declaredDispatchCount)
     : null;
 
   const handleImportBatch = async () => {
     if (!simulatedBatch || (batchCountCheck && !batchCountCheck.matches)) return;
     setIsSubmitting(true);
     try {
-      const created = await onReceiveBatch(
-        simulatedBatch.records,
-        simulatedBatch.fileName,
-        declaredDispatchCount
+      const requiredIds = requiredDocs.map((d) => d.id);
+      const rows: BatchIntakeRowInput[] = simulatedBatch.records.map((rec) => {
+        const [m1, m2, m3] = splitTotalToThreeSubjects(rec.DiemXetTuyen);
+        const duGiayTo = requiredIds.every((id) => rec.CheckedDocIds.includes(id));
+        return {
+          HoTen: rec.HoTen,
+          NgaySinh: rec.NgaySinh,
+          GioiTinh: rec.GioiTinh,
+          SoCCCD: rec.CCCD,
+          MaTinh: rec.MaTinh,
+          MaKV: rec.MaKV ?? 'KV2',
+          MaDT: rec.MaDT,
+          MaNganh: rec.MaNganh,
+          MaToHop: rec.MaToHop,
+          KQLyLich: rec.LyLichDat ? 'DAT' : 'KHONG_DAT',
+          PhanLoaiSK: rec.PhanLoaiSK ?? (rec.SucKhoeDat ? 1 : 3),
+          KQSucKhoe: rec.SucKhoeDat ? 'DAT' : 'KHONG_DAT',
+          DiemMon1: m1,
+          DiemMon2: m2,
+          DiemMon3: m3,
+          DuGiayTo: duGiayTo,
+        };
+      });
+      const res = await onReceiveBatch(
+        maDot,
+        maDV,
+        soCongVan || '128/CV-TSQS',
+        rows
       );
-      if (created.length > 0) {
-        setRecentReceived((prev) => [...created, ...prev]);
+      if (res.accepted.length > 0) {
+        setRecentReceived((prev) => [...res.accepted, ...prev]);
         setSimulatedBatch(null);
       }
     } finally {
@@ -306,7 +366,6 @@ export function TiepNhanHoSoView({
 
   return (
     <div className="space-y-4">
-      {/* Top Bar: Đợt · Đơn vị · Số công văn */}
       <div className={UI.filterBar}>
         <div className="flex items-center gap-2">
           <label htmlFor="tn-dot" className="text-[13px] font-medium text-[#4B5563]">
@@ -362,7 +421,6 @@ export function TiepNhanHoSoView({
         )}
       </div>
 
-      {/* 2 Tabs: Nhập từng hồ sơ | Nhập lô */}
       <TabBar<'SINGLE' | 'BATCH'>
         activeKey={inputMode}
         onChange={setInputMode}
@@ -378,7 +436,6 @@ export function TiepNhanHoSoView({
             <ErrorBanner message={submitError} onRetry={() => setSubmitError(null)} />
           )}
 
-          {/* 2-Column Form */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-x-5 gap-y-3.5">
             <div>
               <label htmlFor="f-hoten" className="block text-[13px] font-medium text-[#374151] mb-1">
@@ -449,23 +506,66 @@ export function TiepNhanHoSoView({
                   onChange={(e) => setGioiTinh(e.target.value as GioiTinh)}
                   className={`${UI.select} w-full`}
                 >
-                  <option value="Nam">{LABELS_GIOITINH.Nam}</option>
-                  <option value="Nu">{LABELS_GIOITINH.Nu}</option>
+                  <option value="M">{LABELS_GIOITINH.M}</option>
+                  <option value="F">{LABELS_GIOITINH.F}</option>
                 </select>
               </div>
               <div>
-                <label htmlFor="f-vung" className="block text-[13px] font-medium text-[#374151] mb-1">
-                  Vùng <span className="text-[#DC2626]">*</span>
+                <label htmlFor="f-tinh" className="block text-[13px] font-medium text-[#374151] mb-1">
+                  Tỉnh / Vùng <span className="text-[#DC2626]">*</span>
                 </label>
                 <select
-                  id="f-vung"
+                  id="f-tinh"
                   disabled={!canReceive}
-                  value={vung}
-                  onChange={(e) => setVung(e.target.value as VungTuyenSinh)}
+                  value={maTinh}
+                  onChange={(e) => setMaTinh(e.target.value)}
                   className={`${UI.select} w-full`}
                 >
-                  <option value="MienBac">{LABELS_VUNG.MienBac}</option>
-                  <option value="MienNam">{LABELS_VUNG.MienNam}</option>
+                  {db.TINH.map((t) => (
+                    <option key={t.MaTinh} value={t.MaTinh}>
+                      {t.TenTinh} ({LABELS_VUNG[t.MaVung]})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label htmlFor="f-kv" className="block text-[13px] font-medium text-[#374151] mb-1">
+                  Khu vực UT
+                </label>
+                <select
+                  id="f-kv"
+                  disabled={!canReceive}
+                  value={maKV}
+                  onChange={(e) => setMaKV(e.target.value)}
+                  className={`${UI.select} w-full`}
+                >
+                  {db.KHUVUC_UT.map((kv) => (
+                    <option key={kv.MaKV} value={kv.MaKV}>
+                      {kv.MaKV} (+{kv.DiemUT})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label htmlFor="f-dt" className="block text-[13px] font-medium text-[#374151] mb-1">
+                  Đối tượng UT
+                </label>
+                <select
+                  id="f-dt"
+                  disabled={!canReceive}
+                  value={maDT}
+                  onChange={(e) => setMaDT(e.target.value)}
+                  className={`${UI.select} w-full`}
+                >
+                  <option value="">Không</option>
+                  {db.DOITUONG_UT.map((dt) => (
+                    <option key={dt.MaDT} value={dt.MaDT}>
+                      {dt.MaDT} — {dt.TenDT} (+{dt.DiemUT})
+                    </option>
+                  ))}
                 </select>
               </div>
             </div>
@@ -481,11 +581,11 @@ export function TiepNhanHoSoView({
                 onChange={(e) => {
                   const next = e.target.value;
                   setMaNganh(next);
-                  const valid = db.NGANH_TOHOP.filter(
-                    (nt) => nt.MaNganh === next && nt.TrangThai === 'HoatDong'
-                  ).map((nt) => nt.MaToHop);
-                  if (valid.length > 0 && !valid.includes(toHop)) {
-                    setToHop(valid[0]);
+                  const valid = db.NGANH_TOHOP.filter((nt) => nt.MaNganh === next).map(
+                    (nt) => nt.MaToHop
+                  );
+                  if (valid.length > 0 && !valid.includes(maToHop)) {
+                    setMaToHop(valid[0]);
                   }
                 }}
                 className={`${UI.select} w-full`}
@@ -506,8 +606,8 @@ export function TiepNhanHoSoView({
                 <select
                   id="f-tohop"
                   disabled={!canReceive}
-                  value={toHop}
-                  onChange={(e) => setToHop(e.target.value as ToHopXetTuyen)}
+                  value={maToHop}
+                  onChange={(e) => setMaToHop(e.target.value as ToHopXetTuyen)}
                   className={`${UI.select} w-full`}
                 >
                   {db.TOHOP.map((t) => (
@@ -520,7 +620,7 @@ export function TiepNhanHoSoView({
               </div>
               <div>
                 <label htmlFor="f-diem" className="block text-[13px] font-medium text-[#374151] mb-1">
-                  Điểm xét tuyển <span className="text-[#DC2626]">*</span>
+                  Điểm 3 môn <span className="text-[#DC2626]">*</span>
                 </label>
                 <input
                   id="f-diem"
@@ -538,6 +638,21 @@ export function TiepNhanHoSoView({
                 />
                 {touched.diemXetTuyen && <FieldError message={fieldErrors.diemXetTuyen} />}
               </div>
+            </div>
+
+            <div>
+              <label htmlFor="f-sdt" className="block text-[13px] font-medium text-[#374151] mb-1">
+                Số điện thoại
+              </label>
+              <input
+                id="f-sdt"
+                type="text"
+                disabled={!canReceive}
+                value={soDienThoai}
+                onChange={(e) => setSoDienThoai(e.target.value)}
+                placeholder="09xxxxxxxx"
+                className={`${UI.input} w-full font-mono`}
+              />
             </div>
 
             <div className="md:col-span-2">
@@ -570,14 +685,19 @@ export function TiepNhanHoSoView({
                 />
                 <span>Sức khỏe đạt</span>
               </label>
-              <input
-                type="text"
-                aria-label="Ghi chú sức khỏe"
+              <select
+                aria-label="Phân loại sức khỏe"
                 disabled={!canReceive}
-                value={sucKhoeMoTa}
-                onChange={(e) => setSucKhoeMoTa(e.target.value)}
-                className={`${UI.input} flex-1`}
-              />
+                value={phanLoaiSK}
+                onChange={(e) => setPhanLoaiSK(Number(e.target.value) as PhanLoaiSucKhoe)}
+                className={`${UI.select} flex-1`}
+              >
+                {[1, 2, 3, 4, 5, 6].map((v) => (
+                  <option key={v} value={v}>
+                    Loại {v}
+                  </option>
+                ))}
+              </select>
             </div>
 
             <div className="flex items-center gap-3">
@@ -593,16 +713,16 @@ export function TiepNhanHoSoView({
               </label>
               <input
                 type="text"
-                aria-label="Ghi chú lý lịch"
+                aria-label="Ghi chú"
                 disabled={!canReceive}
-                value={lyLichMoTa}
-                onChange={(e) => setLyLichMoTa(e.target.value)}
+                value={ghiChu}
+                onChange={(e) => setGhiChu(e.target.value)}
+                placeholder="Ghi chú tiếp nhận"
                 className={`${UI.input} flex-1`}
               />
             </div>
           </div>
 
-          {/* Required Documents Checkboxes */}
           <div className="pt-3 border-t border-[#F3F4F6]">
             <div className="text-[13px] font-medium text-[#374151] mb-2">Giấy tờ bắt buộc</div>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
@@ -624,14 +744,12 @@ export function TiepNhanHoSoView({
             </div>
           </div>
 
-          {/* Live validation errors if blocked */}
           {!liveEval.canAccept && (hoTen.trim() || cccd.trim()) && (
             <div className="text-[12px] text-[#B91C1C]">
               {liveEval.blockingErrors.join(' · ')}
             </div>
           )}
 
-          {/* Action Footer: Lưu + Live Result Chip + Print Buttons */}
           <div className="pt-3.5 border-t border-[#E5E7EB] flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2.5">
               <button
@@ -685,7 +803,6 @@ export function TiepNhanHoSoView({
           </div>
         </form>
       ) : (
-        /* Batch Import Tab */
         <div className="space-y-4">
           <div className={UI.filterBar}>
             <select
@@ -774,7 +891,7 @@ export function TiepNhanHoSoView({
                           {rec.CCCD}
                         </td>
                         <td className="py-2 px-3 font-mono text-[12px]">
-                          {rec.MaNganh} ({rec.ToHop})
+                          {rec.MaNganh} ({rec.MaToHop})
                         </td>
                         <td className="py-2 px-3 font-mono text-[12px] text-[#4B5563]">
                           {ev.decisionColumn}
@@ -805,7 +922,6 @@ export function TiepNhanHoSoView({
         </div>
       )}
 
-      {/* Recently Received Session List */}
       {recentReceived.length > 0 && (
         <div className={UI.tableWrap}>
           <div className="px-4 py-2.5 border-b border-[#E5E7EB] flex items-center justify-between">

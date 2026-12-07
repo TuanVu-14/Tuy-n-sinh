@@ -1,8 +1,20 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { FileText, Printer, X } from 'lucide-react';
 import type { DatabaseState } from '../../types/schema';
-import { LABELS_GIOITINH, LABELS_KETQUA_KIEMTRA, LABELS_VUNG } from '../../types/schema';
+import {
+  LABELS_GIOITINH,
+  LABELS_KETQUA_DATKHONG,
+  LABELS_KETQUA_DOICHIEU,
+  LABELS_VUNG,
+} from '../../types/schema';
+import { decryptAesGcm, maskCCCD } from '../../utils/crypto';
 import { buildCn52ReconciledReport } from '../../utils/reportCn52Engine';
+import {
+  buildDiemXetTuyenMap,
+  getCandidateVung,
+  getDonViQlhvName,
+  getHosoBanGiao,
+} from '../../utils/schemaHelpers';
 import { formatDateVN } from '../ui/AdminUi';
 
 export type MilitaryPrintTemplateId =
@@ -181,26 +193,62 @@ export function MilitaryPrintTemplatesModal({
 }: MilitaryPrintTemplatesModalProps) {
   const [activeTemplate, setActiveTemplate] = useState<MilitaryPrintTemplateId>(initialTemplate);
   const [selectedHe, setSelectedHe] = useState<string>('ALL');
+  const [maskedCccdMap, setMaskedCccdMap] = useState<Record<number, string>>({});
 
   const tsMap = useMemo(() => new Map(db.THISINH_CB.map((t) => [t.MaTS, t])), [db.THISINH_CB]);
   const bmMap = useMemo(() => new Map(db.THISINH_BM.map((b) => [b.MaTS, b])), [db.THISINH_BM]);
   const nganhMap = useMemo(() => new Map(db.NGANH.map((n) => [n.MaNganh, n.TenNganh])), [db.NGANH]);
   const dvMap = useMemo(() => new Map(db.DONVI_ST.map((d) => [d.MaDV, d.TenDV])), [db.DONVI_ST]);
   const nhapHocMap = useMemo(() => new Map(db.NHAPHOC.map((nh) => [nh.MaHS, nh])), [db.NHAPHOC]);
+  const dxtMap = useMemo(() => buildDiemXetTuyenMap(db.NGUYENVONG), [db.NGUYENVONG]);
 
   const admittedList = useMemo(() => {
     const statuses = new Set(['TRUNG_TUYEN', 'CHO_PHUC_TRA', 'DA_NHAP_HOC', 'KHONG_NHAP_HOC']);
     return db.HOSO.filter((h) => h.MaDot === maDot && statuses.has(h.TrangThai))
-      .map((hs) => ({
-        hs,
-        ts: tsMap.get(hs.MaTS),
-        bm: bmMap.get(hs.MaTS),
-        nh: nhapHocMap.get(hs.MaHS),
-        tenNganh: nganhMap.get(hs.MaNganh) ?? hs.MaNganh,
-        tenDV: dvMap.get(hs.MaDV) ?? hs.MaDV,
-      }))
-      .sort((a, b) => b.hs.DiemXetTuyen - a.hs.DiemXetTuyen || a.hs.MaHS.localeCompare(b.hs.MaHS));
-  }, [db.HOSO, maDot, tsMap, bmMap, nhapHocMap, nganhMap, dvMap]);
+      .map((hs) => {
+        const ts = tsMap.get(hs.MaTS);
+        return {
+          hs,
+          ts,
+          bm: bmMap.get(hs.MaTS),
+          nh: nhapHocMap.get(hs.MaHS),
+          donViNhan: (() => {
+            const bg = getHosoBanGiao(db, hs.MaHS);
+            return bg ? getDonViQlhvName(db.DONVI_QLHV, bg.MaDVQL) : null;
+          })(),
+          dxt: dxtMap.get(hs.MaHS) ?? 0,
+          vung: ts ? getCandidateVung(db.TINH, ts.MaTinh) : ('MB' as const),
+          tenNganh: nganhMap.get(hs.MaNganh) ?? hs.MaNganh,
+          tenDV: dvMap.get(hs.MaDV) ?? hs.MaDV,
+        };
+      })
+      .sort((a, b) => b.dxt - a.dxt || a.hs.MaHS.localeCompare(b.hs.MaHS));
+  }, [db, maDot, tsMap, bmMap, nhapHocMap, dxtMap, nganhMap, dvMap]);
+
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    const sample = admittedList.slice(0, 40);
+    Promise.all(
+      sample.map(async (item) => {
+        if (!item.bm) return [item.hs.MaTS, '—'] as const;
+        try {
+          const plain = await decryptAesGcm(item.bm.SoCCCD_MaHoa);
+          return [item.hs.MaTS, maskCCCD(plain)] as const;
+        } catch {
+          return [item.hs.MaTS, '************'] as const;
+        }
+      })
+    ).then((pairs) => {
+      if (!active) return;
+      const next: Record<number, string> = {};
+      for (const [k, v] of pairs) next[k] = v;
+      setMaskedCccdMap(next);
+    });
+    return () => {
+      active = false;
+    };
+  }, [open, admittedList]);
 
   const [selectedMaHS, setSelectedMaHS] = useState<string>(() => {
     if (initialMaHS) return initialMaHS;
@@ -210,7 +258,7 @@ export function MilitaryPrintTemplatesModal({
   const heOptions = useMemo(() => {
     const set = new Set<string>();
     for (const item of admittedList) {
-      if (item.nh?.HeTieuDoan) set.add(item.nh.HeTieuDoan);
+      if (item.donViNhan) set.add(item.donViNhan);
     }
     return Array.from(set).sort();
   }, [admittedList]);
@@ -220,7 +268,7 @@ export function MilitaryPrintTemplatesModal({
       (item) => item.hs.TrangThai === 'DA_NHAP_HOC' || item.hs.TrangThai === 'CHO_PHUC_TRA'
     );
     if (selectedHe === 'ALL') return enrolled;
-    return enrolled.filter((item) => item.nh?.HeTieuDoan === selectedHe);
+    return enrolled.filter((item) => item.donViNhan === selectedHe);
   }, [admittedList, selectedHe]);
 
   const reportCn52 = useMemo(() => buildCn52ReconciledReport(db, maDot), [db, maDot]);
@@ -438,10 +486,10 @@ export function MilitaryPrintTemplatesModal({
                           {LABELS_GIOITINH[dc.GioiTinh]}
                         </td>
                         <td className="border border-black px-2 py-1 text-right tabular-nums">
-                          {ct?.SoChiTieu ?? '—'}
+                          {ct?.SoLuong ?? '—'}
                         </td>
                         <td className="border border-black px-2 py-1 text-right font-bold tabular-nums">
-                          {dc.DiemChuan.toFixed(2)}
+                          {dc.Diem.toFixed(2)}
                         </td>
                         <td className="border border-black px-2 py-1 text-center">
                           {dc.TrangThai === 'DA_DUYET' ? 'Đã duyệt' : 'Đề nghị duyệt'}
@@ -525,20 +573,20 @@ export function MilitaryPrintTemplatesModal({
                         {item.ts ? LABELS_GIOITINH[item.ts.GioiTinh] : '—'}
                       </td>
                       <td className="border border-black px-2 py-1 text-center font-mono text-[10.5px]">
-                        {item.bm?.CCCD_Masked ?? '—'}
+                        {maskedCccdMap[item.hs.MaTS] ?? '************'}
                       </td>
                       <td className="border border-black px-2 py-1">{item.tenDV}</td>
                       <td className="border border-black px-2 py-1">
                         {item.hs.MaNganh} – {item.tenNganh}
                       </td>
                       <td className="border border-black px-1.5 py-1 text-center">
-                        {item.ts?.Vung === 'MienBac' ? 'Bắc' : 'Nam'}
+                        {item.vung === 'MB' ? 'Bắc' : 'Nam'}
                       </td>
                       <td className="border border-black px-1.5 py-1 text-center font-mono">
-                        {item.hs.ToHop}
+                        {item.hs.MaToHop}
                       </td>
                       <td className="border border-black px-2 py-1 text-right font-bold tabular-nums">
-                        {item.hs.DiemXetTuyen.toFixed(2)}
+                        {item.dxt.toFixed(2)}
                       </td>
                       <td className="border border-black px-2 py-1 text-[11px]">
                         {item.hs.TrangThai === 'DA_NHAP_HOC'
@@ -608,7 +656,7 @@ export function MilitaryPrintTemplatesModal({
                     <div>
                       CCCD (che):{' '}
                       <strong className="font-mono">
-                        {selectedCandidate.bm?.CCCD_Masked ?? '—'}
+                        {maskedCccdMap[selectedCandidate.hs.MaTS] ?? '************'}
                       </strong>
                     </div>
                     <div className="col-span-2">
@@ -616,13 +664,13 @@ export function MilitaryPrintTemplatesModal({
                       <strong>
                         {selectedCandidate.hs.MaNganh} – {selectedCandidate.tenNganh}
                       </strong>{' '}
-                      (Tổ hợp {selectedCandidate.hs.ToHop}, ĐXT:{' '}
-                      <strong>{selectedCandidate.hs.DiemXetTuyen.toFixed(2)}</strong>)
+                      (Tổ hợp {selectedCandidate.hs.MaToHop}, ĐXT:{' '}
+                      <strong>{selectedCandidate.dxt.toFixed(2)}</strong>)
                     </div>
                     <div className="col-span-2">
                       Đơn vị quản lý dự kiến:{' '}
                       <strong>
-                        {selectedCandidate.nh?.HeTieuDoan ?? 'Tiểu đoàn 1 – Hệ Học viên QS'}
+                        {selectedCandidate.donViNhan ?? 'Tiểu đoàn 1 – Hệ Học viên QS'}
                       </strong>
                     </div>
                   </div>
@@ -642,8 +690,8 @@ export function MilitaryPrintTemplatesModal({
                           1. Đối chiếu hồ sơ gốc &amp; Giấy báo nhập học
                         </td>
                         <td className="border border-black px-2 py-1 text-center font-semibold">
-                          {selectedCandidate.nh
-                            ? LABELS_KETQUA_KIEMTRA[selectedCandidate.nh.KetQuaHoSoGoc]
+                          {selectedCandidate.nh?.KQDoiChieu
+                            ? LABELS_KETQUA_DOICHIEU[selectedCandidate.nh.KQDoiChieu]
                             : 'Chưa kiểm tra'}
                         </td>
                       </tr>
@@ -652,8 +700,8 @@ export function MilitaryPrintTemplatesModal({
                           2. Thẩm tra lý lịch chính trị (Ban Thẩm tra)
                         </td>
                         <td className="border border-black px-2 py-1 text-center font-semibold">
-                          {selectedCandidate.nh
-                            ? LABELS_KETQUA_KIEMTRA[selectedCandidate.nh.KetQuaThamTra]
+                          {selectedCandidate.nh?.KQThamTra
+                            ? LABELS_KETQUA_DATKHONG[selectedCandidate.nh.KQThamTra]
                             : 'Chưa kiểm tra'}
                         </td>
                       </tr>
@@ -662,8 +710,8 @@ export function MilitaryPrintTemplatesModal({
                           3. Khám phúc tra sức khỏe quân sự (Ban Khám phúc tra)
                         </td>
                         <td className="border border-black px-2 py-1 text-center font-semibold">
-                          {selectedCandidate.nh
-                            ? LABELS_KETQUA_KIEMTRA[selectedCandidate.nh.KetQuaPhucTra]
+                          {selectedCandidate.nh?.KQKham
+                            ? LABELS_KETQUA_DATKHONG[selectedCandidate.nh.KQKham]
                             : 'Chưa kiểm tra'}
                         </td>
                       </tr>
@@ -757,7 +805,7 @@ export function MilitaryPrintTemplatesModal({
                       </td>
                       <td className="border border-black px-2 py-1">{item.hs.MaNganh}</td>
                       <td className="border border-black px-2 py-1">
-                        {item.nh?.HeTieuDoan ?? 'Tiểu đoàn 1'}
+                        {item.donViNhan ?? 'Tiểu đoàn 1'}
                       </td>
                       <td className="border border-black px-2 py-1 text-center">
                         {item.hs.TrangThai === 'DA_NHAP_HOC' ? 'Đủ 3/3 tiêu chí' : 'Chờ phúc tra'}

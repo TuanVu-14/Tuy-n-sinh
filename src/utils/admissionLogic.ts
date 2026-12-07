@@ -6,45 +6,84 @@ import type {
   DatabaseState,
   GioiTinh,
   HOSO,
-  KetQuaKiemTra,
+  KetQuaDatKhong,
+  KetQuaDoiChieu,
+  NGUYENVONG,
   NHAPHOC,
   THAMSO,
   THISINH_CB,
+  TINH,
   TieBreakerCriterionKey,
   TrangThaiDiemChuan,
   TrangThaiHoSo,
   TrangThaiNhapHoc,
   VungTuyenSinh,
 } from '../types/schema';
+import { DATABASE_TABLE_METADATA } from '../types/schema';
+import {
+  buildDiemXetTuyenMap,
+  getCandidateVung,
+  getTinhName,
+} from './schemaHelpers';
 
 export const RESERVE_SCORE_MARGIN = 0.5;
 export const DEFAULT_PRIORITY_REDUCTION_THRESHOLD = 22.5;
 
+const THAMSO_KEY_ALIASES: Record<string, string[]> = {
+  NguongGiamUT: ['NGUONG_GIAM_DIEM_UU_TIEN'],
+  NGUONG_GIAM_DIEM_UU_TIEN: ['NguongGiamUT'],
+  NgayQuaHanDaNhan: ['SO_NGAY_QUA_HAN_DA_NHAN'],
+  SO_NGAY_QUA_HAN_DA_NHAN: ['NgayQuaHanDaNhan'],
+  DSS1Vang: ['DSS1_NGUONG_VANG_PCT'],
+  DSS1_NGUONG_VANG_PCT: ['DSS1Vang'],
+  DSS1Do: ['DSS1_NGUONG_DO_PCT'],
+  DSS1_NGUONG_DO_PCT: ['DSS1Do'],
+  DSS3Min: ['DSS3_TY_LE_NGUON_TOI_THIEU'],
+  DSS3_TY_LE_NGUON_TOI_THIEU: ['DSS3Min'],
+  HeSoDuBi: ['HE_SO_DU_BI'],
+  HE_SO_DU_BI: ['HeSoDuBi'],
+  SoPhuongAnToiDa: ['SO_PHUONG_AN_TOI_DA'],
+  SO_PHUONG_AN_TOI_DA: ['SoPhuongAnToiDa'],
+  PhienHetHanPhut: ['PHIEN_HET_HAN_PHUT'],
+  PHIEN_HET_HAN_PHUT: ['PhienHetHanPhut'],
+};
+
 export function getThamSoValue(
   thamSos: THAMSO[] | undefined,
-  maThamSo: string,
+  tenThamSo: string,
   fallback: string
 ): string {
-  const found = thamSos?.find((t) => t.MaThamSo === maThamSo);
-  return found ? found.GiaTri : fallback;
+  if (!thamSos) return fallback;
+  const direct = thamSos.find((t) => t.TenThamSo === tenThamSo);
+  if (direct !== undefined) return String(direct.GiaTri);
+  const aliases = THAMSO_KEY_ALIASES[tenThamSo] ?? [];
+  for (const alias of aliases) {
+    const found = thamSos.find((t) => t.TenThamSo === alias);
+    if (found !== undefined) return String(found.GiaTri);
+  }
+  return fallback;
 }
 
 export function getThamSoNumber(
   thamSos: THAMSO[] | undefined,
-  maThamSo: string,
+  tenThamSo: string,
   fallback: number
 ): number {
-  const raw = getThamSoValue(thamSos, maThamSo, String(fallback));
-  const parsed = Number.parseFloat(raw);
-  return Number.isFinite(parsed) ? parsed : fallback;
+  if (!thamSos) return fallback;
+  const direct = thamSos.find((t) => t.TenThamSo === tenThamSo);
+  if (direct !== undefined && Number.isFinite(Number(direct.GiaTri))) {
+    return Number(direct.GiaTri);
+  }
+  const aliases = THAMSO_KEY_ALIASES[tenThamSo] ?? [];
+  for (const alias of aliases) {
+    const found = thamSos.find((t) => t.TenThamSo === alias);
+    if (found !== undefined && Number.isFinite(Number(found.GiaTri))) {
+      return Number(found.GiaTri);
+    }
+  }
+  return fallback;
 }
 
-/**
- * Công thức giảm dần điểm ưu tiên theo Quy chế tuyển sinh (mặc định ngưỡng 22.5 từ bảng THAMSO):
- * - Nếu DiemToHop < nguongGiam: DiemUuTienQuyDoi = DiemUuTienGoc
- * - Nếu DiemToHop >= nguongGiam: DiemUuTienQuyDoi = ((30 - DiemToHop) / (30 - nguongGiam)) * DiemUuTienGoc
- * Kết quả làm tròn 2 chữ số thập phân, không âm.
- */
 export function computeReducedPriorityScore(
   diemToHop: number,
   diemUuTienGoc: number,
@@ -81,14 +120,14 @@ export function computeAdmissionScore(
 
 export interface QuotaGroupCandidate {
   MaHS: string;
-  MaTS: string;
+  MaTS: number;
   HoTen: string;
   NgaySinh: string;
   GioiTinh: GioiTinh;
   Vung: VungTuyenSinh;
   MaDV: string;
   MaNganh: string;
-  ToHop: string;
+  MaToHop: string;
   DiemXetTuyen: number;
   TrangThaiHienTai: TrangThaiHoSo;
   projectedStatus: 'TRUNG_TUYEN' | 'DU_BI' | 'KHONG_TRUNG_TUYEN';
@@ -103,7 +142,7 @@ export interface QuotaGroupEvaluation {
   MaNganh: string;
   MaVung: VungTuyenSinh;
   GioiTinh: GioiTinh;
-  SoChiTieu: number;
+  SoLuong: number;
   DiemChuanApDung: number;
   DiemChuanDeXuatTuDong: number;
   TrangThaiDiemChuan: TrangThaiDiemChuan;
@@ -121,7 +160,7 @@ export interface CutoffSimulationRow {
   MaNganh: string;
   MaVung: VungTuyenSinh;
   GioiTinh: GioiTinh;
-  SoChiTieu: number;
+  SoLuong: number;
   SoHoSoDuDieuKien: number;
   DiemChuanDeXuat: number;
   SoTrungTuyenDuKien: number;
@@ -135,13 +174,13 @@ export interface CutoffSimulationRow {
 
 export interface CutoffPlan {
   slot: 1 | 2 | 3;
+  maPA: number;
   tenPhuongAn: string;
   maDot: string;
   createdAt: string;
-  createdBy: string;
+  createdBy: number;
   ghiChu: string;
   trangThai: TrangThaiDiemChuan;
-  /** Key: `${MaNganh}|${MaVung}|${GioiTinh}` -> cutoff score */
   cutoffs: Record<string, number>;
 }
 
@@ -170,9 +209,6 @@ export function makeQuotaKey(
   return `${maNganh}|${maVung}|${gioiTinh}`;
 }
 
-/**
- * Auto-proposes a cutoff score for a sorted descending score list given a quota.
- */
 export function computeAutoProposedCutoff(
   sortedScoresDesc: number[],
   quota: number
@@ -182,19 +218,17 @@ export function computeAutoProposedCutoff(
   return Number(sortedScoresDesc[idx].toFixed(2));
 }
 
-/**
- * Evaluates all DU_DK_XET candidates for a specific (MaDot, MaNganh, MaVung, GioiTinh) group
- * under a chosen cutoff score: detects ties at the threshold requiring secondary criteria
- * and classifies TRUNG_TUYEN / DU_BI / KHONG_TRUNG_TUYEN.
- */
 export function evaluateQuotaGroupSelection(
   chiTieu: CHITIEU,
   hosos: HOSO[],
   thisinhs: THISINH_CB[],
+  tinhList: TINH[],
+  nguyenVongs: NGUYENVONG[],
   existingDiemChuans: DIEMCHUAN[],
   cutoffOverride?: number
 ): QuotaGroupEvaluation {
   const tsMap = new Map(thisinhs.map((t) => [t.MaTS, t]));
+  const scoreMap = buildDiemXetTuyenMap(nguyenVongs);
   const existing = existingDiemChuans.find(
     (d) =>
       d.MaDot === chiTieu.MaDot &&
@@ -203,36 +237,40 @@ export function evaluateQuotaGroupSelection(
       d.GioiTinh === chiTieu.GioiTinh
   );
 
-  // Strictly rank DU_DK_XET candidates descending by DiemXetTuyen (then MaHS ascending)
   const matching = hosos
     .filter((hs) => {
       if (hs.MaDot !== chiTieu.MaDot || hs.MaNganh !== chiTieu.MaNganh) return false;
       if (hs.TrangThai !== 'DU_DK_XET') return false;
       const ts = tsMap.get(hs.MaTS);
       if (!ts) return false;
-      return ts.Vung === chiTieu.MaVung && ts.GioiTinh === chiTieu.GioiTinh;
+      return (
+        getCandidateVung(tinhList, ts.MaTinh) === chiTieu.MaVung &&
+        ts.GioiTinh === chiTieu.GioiTinh
+      );
     })
     .sort((a, b) => {
-      if (b.DiemXetTuyen !== a.DiemXetTuyen) return b.DiemXetTuyen - a.DiemXetTuyen;
+      const sb = scoreMap.get(b.MaHS) ?? 0;
+      const sa = scoreMap.get(a.MaHS) ?? 0;
+      if (sb !== sa) return sb - sa;
       return a.MaHS.localeCompare(b.MaHS);
     });
 
-  const sortedScores = matching.map((h) => h.DiemXetTuyen);
-  const autoCutoff = computeAutoProposedCutoff(sortedScores, chiTieu.SoChiTieu);
+  const sortedScores = matching.map((h) => scoreMap.get(h.MaHS) ?? 0);
+  const autoCutoff = computeAutoProposedCutoff(sortedScores, chiTieu.SoLuong);
 
   const appliedCutoff =
     cutoffOverride !== undefined && !Number.isNaN(cutoffOverride)
       ? Number(cutoffOverride.toFixed(2))
       : existing
-        ? Number(existing.DiemChuan.toFixed(2))
+        ? Number(existing.Diem.toFixed(2))
         : autoCutoff;
 
-  const admittedRaw = matching.filter((h) => h.DiemXetTuyen >= appliedCutoff);
+  const admittedRaw = matching.filter((h) => (scoreMap.get(h.MaHS) ?? 0) >= appliedCutoff);
   const tiedAtCutoffRaw = matching.filter(
-    (h) => Math.abs(h.DiemXetTuyen - appliedCutoff) < 0.0001
+    (h) => Math.abs((scoreMap.get(h.MaHS) ?? 0) - appliedCutoff) < 0.0001
   );
   const hasTieBreakerIssue =
-    tiedAtCutoffRaw.length >= 2 && admittedRaw.length > chiTieu.SoChiTieu;
+    tiedAtCutoffRaw.length >= 2 && admittedRaw.length > chiTieu.SoLuong;
 
   let admittedCount = 0;
   let reserveCount = 0;
@@ -240,13 +278,13 @@ export function evaluateQuotaGroupSelection(
 
   const candidates: QuotaGroupCandidate[] = matching.map((hs, index) => {
     const ts = tsMap.get(hs.MaTS)!;
+    const score = scoreMap.get(hs.MaHS) ?? 0;
+    const vung = getCandidateVung(tinhList, ts.MaTinh);
     let projectedStatus: 'TRUNG_TUYEN' | 'DU_BI' | 'KHONG_TRUNG_TUYEN';
-    if (hs.DiemXetTuyen >= appliedCutoff) {
+    if (score >= appliedCutoff) {
       projectedStatus = 'TRUNG_TUYEN';
       admittedCount += 1;
-    } else if (
-      hs.DiemXetTuyen >= Number((appliedCutoff - RESERVE_SCORE_MARGIN).toFixed(2))
-    ) {
+    } else if (score >= Number((appliedCutoff - RESERVE_SCORE_MARGIN).toFixed(2))) {
       projectedStatus = 'DU_BI';
       reserveCount += 1;
     } else {
@@ -255,8 +293,7 @@ export function evaluateQuotaGroupSelection(
     }
 
     const isTiedAtCutoff =
-      tiedAtCutoffRaw.length >= 2 &&
-      Math.abs(hs.DiemXetTuyen - appliedCutoff) < 0.0001;
+      tiedAtCutoffRaw.length >= 2 && Math.abs(score - appliedCutoff) < 0.0001;
 
     return {
       MaHS: hs.MaHS,
@@ -264,11 +301,11 @@ export function evaluateQuotaGroupSelection(
       HoTen: ts.HoTen,
       NgaySinh: ts.NgaySinh,
       GioiTinh: ts.GioiTinh,
-      Vung: ts.Vung,
+      Vung: vung,
       MaDV: hs.MaDV,
       MaNganh: hs.MaNganh,
-      ToHop: hs.ToHop,
-      DiemXetTuyen: hs.DiemXetTuyen,
+      MaToHop: hs.MaToHop,
+      DiemXetTuyen: score,
       TrangThaiHienTai: hs.TrangThai,
       projectedStatus,
       isTiedAtCutoff,
@@ -278,8 +315,8 @@ export function evaluateQuotaGroupSelection(
   });
 
   const fillRate =
-    chiTieu.SoChiTieu > 0
-      ? Math.round((admittedCount / chiTieu.SoChiTieu) * 1000) / 10
+    chiTieu.SoLuong > 0
+      ? Math.round((admittedCount / chiTieu.SoLuong) * 1000) / 10
       : 0;
 
   return {
@@ -288,7 +325,7 @@ export function evaluateQuotaGroupSelection(
     MaNganh: chiTieu.MaNganh,
     MaVung: chiTieu.MaVung,
     GioiTinh: chiTieu.GioiTinh,
-    SoChiTieu: chiTieu.SoChiTieu,
+    SoLuong: chiTieu.SoLuong,
     DiemChuanApDung: appliedCutoff,
     DiemChuanDeXuatTuDong: autoCutoff,
     TrangThaiDiemChuan: existing ? existing.TrangThai : 'DU_KIEN',
@@ -302,78 +339,71 @@ export function evaluateQuotaGroupSelection(
   };
 }
 
-/**
- * Computes cutoff simulation summary rows across all quota groups for a given MaDot.
- */
 export function simulateCutoffScores(
-  chitieus: CHITIEU[],
-  hosos: HOSO[],
-  thisinhs: THISINH_CB[],
-  existingDiemChuans: DIEMCHUAN[],
+  db: Pick<DatabaseState, 'CHITIEU' | 'HOSO' | 'THISINH_CB' | 'TINH' | 'NGUYENVONG' | 'DIEMCHUAN'>,
   maDot: string,
   overrides: Record<string, number> = {}
 ): CutoffSimulationRow[] {
   const existingMap = new Map(
-    existingDiemChuans
-      .filter((d) => d.MaDot === maDot)
-      .map((d) => [makeQuotaKey(d.MaNganh, d.MaVung, d.GioiTinh), d])
+    db.DIEMCHUAN.filter((d) => d.MaDot === maDot).map((d) => [
+      makeQuotaKey(d.MaNganh, d.MaVung, d.GioiTinh),
+      d,
+    ])
   );
 
-  return chitieus
-    .filter((ct) => ct.MaDot === maDot)
-    .map((ct) => {
-      const shortKey = makeQuotaKey(ct.MaNganh, ct.MaVung, ct.GioiTinh);
-      const fullKey = `${ct.MaDot}|${shortKey}`;
-      const overrideVal =
-        overrides[shortKey] !== undefined
-          ? overrides[shortKey]
-          : overrides[fullKey] !== undefined
-            ? overrides[fullKey]
-            : undefined;
+  return db.CHITIEU.filter((ct) => ct.MaDot === maDot).map((ct) => {
+    const shortKey = makeQuotaKey(ct.MaNganh, ct.MaVung, ct.GioiTinh);
+    const fullKey = `${ct.MaDot}|${shortKey}`;
+    const overrideVal =
+      overrides[shortKey] !== undefined
+        ? overrides[shortKey]
+        : overrides[fullKey] !== undefined
+          ? overrides[fullKey]
+          : undefined;
 
-      const evalGroup = evaluateQuotaGroupSelection(
-        ct,
-        hosos,
-        thisinhs,
-        existingDiemChuans,
-        overrideVal
-      );
-      const existing = existingMap.get(shortKey);
+    const evalGroup = evaluateQuotaGroupSelection(
+      ct,
+      db.HOSO,
+      db.THISINH_CB,
+      db.TINH,
+      db.NGUYENVONG,
+      db.DIEMCHUAN,
+      overrideVal
+    );
+    const existing = existingMap.get(shortKey);
 
-      return {
-        MaDot: ct.MaDot,
-        MaNganh: ct.MaNganh,
-        MaVung: ct.MaVung,
-        GioiTinh: ct.GioiTinh,
-        SoChiTieu: ct.SoChiTieu,
-        SoHoSoDuDieuKien: evalGroup.candidates.length,
-        DiemChuanDeXuat: evalGroup.DiemChuanApDung,
-        SoTrungTuyenDuKien: evalGroup.admittedCount,
-        SoBangDiemNguong: evalGroup.hasTieBreakerIssue
-          ? evalGroup.tiedAtCutoffCount
-          : 0,
-        CanTieuChiPhu: evalGroup.hasTieBreakerIssue,
-        SoDuBiDuKien: evalGroup.reserveCount,
-        TyLeDatChiTieu: evalGroup.fillRate,
-        TrangThaiHienTai: existing ? existing.TrangThai : 'DU_KIEN',
-        DiemChuanDaLuu: existing ? existing.DiemChuan : null,
-      };
-    });
+    return {
+      MaDot: ct.MaDot,
+      MaNganh: ct.MaNganh,
+      MaVung: ct.MaVung,
+      GioiTinh: ct.GioiTinh,
+      SoLuong: ct.SoLuong,
+      SoHoSoDuDieuKien: evalGroup.candidates.length,
+      DiemChuanDeXuat: evalGroup.DiemChuanApDung,
+      SoTrungTuyenDuKien: evalGroup.admittedCount,
+      SoBangDiemNguong: evalGroup.hasTieBreakerIssue
+        ? evalGroup.tiedAtCutoffCount
+        : 0,
+      CanTieuChiPhu: evalGroup.hasTieBreakerIssue,
+      SoDuBiDuKien: evalGroup.reserveCount,
+      TyLeDatChiTieu: evalGroup.fillRate,
+      TrangThaiHienTai: existing ? existing.TrangThai : 'DU_KIEN',
+      DiemChuanDaLuu: existing ? existing.Diem : null,
+    };
+  });
 }
 
 /**
- * Classifies DU_DK_XET candidates for approved cutoff scores (DA_DUYET)
- * and seeds missing NHAPHOC records for newly TRUNG_TUYEN candidates.
+ * Áp dụng điểm chuẩn đã duyệt (DA_DUYET): phân loại DU_DK_XET thành TRUNG_TUYEN / DU_BI / KHONG_TRUNG_TUYEN
+ * và khởi tạo bản ghi NHAPHOC cho thí sinh trúng tuyển.
  */
 export function applyApprovedCutoffs(
-  hosos: HOSO[],
-  thisinhs: THISINH_CB[],
+  db: Pick<DatabaseState, 'HOSO' | 'THISINH_CB' | 'TINH' | 'NGUYENVONG' | 'NHAPHOC'>,
   approvedCutoffs: DIEMCHUAN[],
-  existingNhapHocs: NHAPHOC[],
   maDot: string,
-  auditMeta: { nguoiThucHien: string; thoiGian: string } = {
-    nguoiThucHien: 'ND04',
-    thoiGian: '2026-05-02 09:00',
+  auditMeta: { nguoiThucHien: number; thoiGian: string } = {
+    nguoiThucHien: 4,
+    thoiGian: '2026-08-20 09:00:00',
   }
 ): {
   updatedHosos: HOSO[];
@@ -383,11 +413,12 @@ export function applyApprovedCutoffs(
   failedMaHS: string[];
   statusPlan: Array<{ MaHS: string; targetStatus: 'TRUNG_TUYEN' | 'DU_BI' | 'KHONG_TRUNG_TUYEN' }>;
 } {
-  const tsMap = new Map(thisinhs.map((t) => [t.MaTS, t]));
+  const tsMap = new Map(db.THISINH_CB.map((t) => [t.MaTS, t]));
+  const scoreMap = buildDiemXetTuyenMap(db.NGUYENVONG);
   const cutoffMap = new Map(
     approvedCutoffs
       .filter((dc) => dc.MaDot === maDot && dc.TrangThai === 'DA_DUYET')
-      .map((dc) => [makeQuotaKey(dc.MaNganh, dc.MaVung, dc.GioiTinh), dc.DiemChuan])
+      .map((dc) => [makeQuotaKey(dc.MaNganh, dc.MaVung, dc.GioiTinh), dc.Diem])
   );
 
   const admittedMaHS: string[] = [];
@@ -398,7 +429,7 @@ export function applyApprovedCutoffs(
     targetStatus: 'TRUNG_TUYEN' | 'DU_BI' | 'KHONG_TRUNG_TUYEN';
   }> = [];
 
-  const updatedHosos = hosos.map((hs) => {
+  const updatedHosos = db.HOSO.map((hs) => {
     if (hs.MaDot !== maDot || hs.TrangThai !== 'DU_DK_XET') {
       if (hs.MaDot === maDot && ADMITTED_FAMILY.has(hs.TrangThai)) {
         admittedMaHS.push(hs.MaHS);
@@ -408,10 +439,13 @@ export function applyApprovedCutoffs(
 
     const ts = tsMap.get(hs.MaTS);
     if (!ts) return hs;
-    const cutoff = cutoffMap.get(makeQuotaKey(hs.MaNganh, ts.Vung, ts.GioiTinh));
+    const vung = getCandidateVung(db.TINH, ts.MaTinh);
+    const cutoff = cutoffMap.get(makeQuotaKey(hs.MaNganh, vung, ts.GioiTinh));
     if (cutoff === undefined) return hs;
 
-    if (hs.DiemXetTuyen >= cutoff) {
+    const score = scoreMap.get(hs.MaHS) ?? 0;
+
+    if (score >= cutoff) {
       admittedMaHS.push(hs.MaHS);
       statusPlan.push({ MaHS: hs.MaHS, targetStatus: 'TRUNG_TUYEN' });
       return {
@@ -421,7 +455,7 @@ export function applyApprovedCutoffs(
         NgaySua: auditMeta.thoiGian,
       };
     }
-    if (hs.DiemXetTuyen >= Number((cutoff - RESERVE_SCORE_MARGIN).toFixed(2))) {
+    if (score >= Number((cutoff - RESERVE_SCORE_MARGIN).toFixed(2))) {
       reserveMaHS.push(hs.MaHS);
       statusPlan.push({ MaHS: hs.MaHS, targetStatus: 'DU_BI' });
       return {
@@ -441,22 +475,20 @@ export function applyApprovedCutoffs(
     };
   });
 
-  const existingNHSet = new Set(existingNhapHocs.map((n) => n.MaHS));
-  const nextNhapHocs = [...existingNhapHocs];
+  const existingNHSet = new Set(db.NHAPHOC.map((n) => n.MaHS));
+  const nextNhapHocs = [...db.NHAPHOC];
   for (const maHS of admittedMaHS) {
     if (!existingNHSet.has(maHS)) {
       nextNhapHocs.push({
         MaHS: maHS,
-        NgayDen: '',
-        KetQuaHoSoGoc: 'ChuaKiemTra',
-        KetQuaThamTra: 'ChuaKiemTra',
-        KetQuaPhucTra: 'ChuaKiemTra',
         TrangThai: 'ChoDen',
+        ThuTuTrung: 1,
+        PhienBan: 1,
         NguoiTao: auditMeta.nguoiThucHien,
         NgayTao: auditMeta.thoiGian,
         NguoiSua: auditMeta.nguoiThucHien,
         NgaySua: auditMeta.thoiGian,
-        MaKiemTra: 'PENDING_MAC',
+        MaKiemTra: '0'.repeat(64),
       });
     }
   }
@@ -472,14 +504,12 @@ export function applyApprovedCutoffs(
 }
 
 /**
- * Pure rule engine deriving both NHAPHOC.TrangThai and HOSO.TrangThai
- * from the 3 Enrollment Boards (Ban Tiếp nhận, Ban Thẩm tra, Ban Khám phúc tra)
- * plus the "Quá hạn không đến" action.
+ * Suy diễn trạng thái NHAPHOC và HOSO theo 3 cột của 3 Ban (KQDoiChieu, KQThamTra, KQKham).
  */
 export function deriveEnrollmentOutcome(input: {
-  KetQuaHoSoGoc: KetQuaKiemTra;
-  KetQuaThamTra: KetQuaKiemTra;
-  KetQuaPhucTra: KetQuaKiemTra;
+  KQDoiChieu?: KetQuaDoiChieu | null;
+  KQThamTra?: KetQuaDatKhong | null;
+  KQKham?: KetQuaDatKhong | null;
   isNoShow?: boolean;
 }): {
   nhapHocStatus: TrangThaiNhapHoc;
@@ -498,15 +528,10 @@ export function deriveEnrollmentOutcome(input: {
     };
   }
 
-  if (
-    input.KetQuaHoSoGoc === 'KhongDat' ||
-    input.KetQuaThamTra === 'KhongDat' ||
-    input.KetQuaPhucTra === 'KhongDat'
-  ) {
+  if (input.KQThamTra === 'KHONG_DAT' || input.KQKham === 'KHONG_DAT') {
     const failedBoards: string[] = [];
-    if (input.KetQuaHoSoGoc === 'KhongDat') failedBoards.push('Hồ sơ gốc');
-    if (input.KetQuaThamTra === 'KhongDat') failedBoards.push('Thẩm tra lý lịch');
-    if (input.KetQuaPhucTra === 'KhongDat') failedBoards.push('Khám phúc tra sức khỏe');
+    if (input.KQThamTra === 'KHONG_DAT') failedBoards.push('Thẩm tra lý lịch');
+    if (input.KQKham === 'KHONG_DAT') failedBoards.push('Khám phúc tra sức khỏe');
     return {
       nhapHocStatus: 'KhongDuDieuKien',
       hoSoStatus: 'KHONG_NHAP_HOC',
@@ -515,32 +540,32 @@ export function deriveEnrollmentOutcome(input: {
   }
 
   if (
-    input.KetQuaHoSoGoc === 'Dat' &&
-    input.KetQuaThamTra === 'Dat' &&
-    input.KetQuaPhucTra === 'Dat'
+    input.KQDoiChieu === 'DAT' &&
+    input.KQThamTra === 'DAT' &&
+    input.KQKham === 'DAT'
   ) {
     return {
       nhapHocStatus: 'DuDieuKienNhapHoc',
       hoSoStatus: 'DA_NHAP_HOC',
       reason:
-        'Cả 3 ban (Tiếp nhận hồ sơ gốc, Thẩm tra lý lịch, Khám phúc tra sức khỏe) đều Đạt -> DA_NHAP_HOC.',
+        'Cả 3 ban (Đối chiếu hồ sơ gốc, Thẩm tra lý lịch, Khám phúc tra sức khỏe) đều Đạt -> DA_NHAP_HOC.',
     };
   }
 
-  if (input.KetQuaHoSoGoc === 'Dat') {
+  if (input.KQDoiChieu === 'DAT') {
     return {
       nhapHocStatus: 'DaDenLamThuTuc',
       hoSoStatus: 'CHO_PHUC_TRA',
       reason:
-        'Ban Tiếp nhận đã đối chiếu đủ hồ sơ gốc -> chuyển CHO_PHUC_TRA chờ kết luận Thẩm tra & Phúc tra.',
+        'Ban Tiếp nhận đã đối chiếu đủ hồ sơ gốc (KQDoiChieu=DAT) -> chuyển CHO_PHUC_TRA.',
     };
   }
 
-  if (input.KetQuaHoSoGoc === 'CanBoSung') {
+  if (input.KQDoiChieu === 'THIEU') {
     return {
       nhapHocStatus: 'DaDenLamThuTuc',
       hoSoStatus: 'TRUNG_TUYEN',
-      reason: 'Hồ sơ gốc còn thiếu giấy tờ cần hoàn thiện tại Ban Tiếp nhận.',
+      reason: 'Hồ sơ gốc còn thiếu giấy tờ (KQDoiChieu=THIEU), chờ bổ sung tại Ban Tiếp nhận.',
     };
   }
 
@@ -582,12 +607,13 @@ export interface ScoreBucket {
 
 export function computeDssMetrics(db: DatabaseState, maDot: string) {
   const dotHosos = db.HOSO.filter((h) => h.MaDot === maDot);
+  const scoreMap = buildDiemXetTuyenMap(db.NGUYENVONG);
   const totalHoso = dotHosos.length;
   const hopLeCount = dotHosos.filter((h) => ELIGIBLE_FOR_SELECTION.has(h.TrangThai)).length;
   const trungTuyenCount = dotHosos.filter((h) => ADMITTED_FAMILY.has(h.TrangThai)).length;
   const canBoSungCount = dotHosos.filter((h) => h.TrangThai === 'CHO_BO_SUNG').length;
   const totalQuota = db.CHITIEU.filter((c) => c.MaDot === maDot).reduce(
-    (sum, c) => sum + c.SoChiTieu,
+    (sum, c) => sum + c.SoLuong,
     0
   );
 
@@ -599,7 +625,7 @@ export function computeDssMetrics(db: DatabaseState, maDot: string) {
     return {
       MaDV: dv.MaDV,
       TenDV: dv.TenDV,
-      Tinh: dv.Tinh,
+      Tinh: getTinhName(db.TINH, dv.MaTinh),
       SoHoSoDuKien: expected,
       SoHoSoDaNhan: dvHosos.length,
       SoHopLe: dvHopLe,
@@ -612,8 +638,8 @@ export function computeDssMetrics(db: DatabaseState, maDot: string) {
     const ngHosos = dotHosos.filter((h) => h.MaNganh === ng.MaNganh);
     const ngQuota = db.CHITIEU.filter(
       (c) => c.MaDot === maDot && c.MaNganh === ng.MaNganh
-    ).reduce((s, c) => s + c.SoChiTieu, 0);
-    const scores = ngHosos.map((h) => h.DiemXetTuyen);
+    ).reduce((s, c) => s + c.SoLuong, 0);
+    const scores = ngHosos.map((h) => scoreMap.get(h.MaHS) ?? 0);
     const avg =
       scores.length > 0
         ? Math.round((scores.reduce((a, b) => a + b, 0) / scores.length) * 100) / 100
@@ -641,7 +667,8 @@ export function computeDssMetrics(db: DatabaseState, maDot: string) {
   ];
 
   for (const h of dotHosos) {
-    const bucket = buckets.find((b) => h.DiemXetTuyen >= b.min && h.DiemXetTuyen <= b.max);
+    const sc = scoreMap.get(h.MaHS) ?? 0;
+    const bucket = buckets.find((b) => sc >= b.min && sc <= b.max);
     if (bucket) bucket.count += 1;
   }
 
@@ -665,44 +692,8 @@ export function computeDssMetrics(db: DatabaseState, maDot: string) {
   };
 }
 
-export const ALL_DATABASE_TABLES: Array<keyof DatabaseState> = [
-  'NGANH',
-  'MONTHI',
-  'TOHOP',
-  'TOHOP_MON',
-  'NGANH_TOHOP',
-  'VUNG',
-  'TINH',
-  'DOITUONG_UT',
-  'KHUVUC_UT',
-  'LOAIGIAYTO',
-  'DOTTS',
-  'DONVI_ST',
-  'CHITIEU',
-  'KEHOACH_TIEPNHAN',
-  'KEHOACH_MOC',
-  'THAMSO',
-  'THISINH_CB',
-  'THISINH_BM',
-  'HOSO',
-  'HOSO_GIAYTO',
-  'THEODOI_HS',
-  'DIEMTHI',
-  'NGUYENVONG',
-  'DIEMCHUAN',
-  'NHAPHOC',
-  'YEUCAU_THAYDOI',
-  'CHUYEN_TRANGTHAI_HOPLE',
-  'NHOMND',
-  'CHUCNANG',
-  'PHANQUYEN',
-  'NGUOIDUNG',
-  'NHATKY',
-  'ISR_TONGHOP',
-  'ISR_QUYTAC',
-  'ISR_CANHBAO',
-  'ISR_XACMINH',
-];
+export const ALL_DATABASE_TABLES: Array<keyof DatabaseState> =
+  DATABASE_TABLE_METADATA.map((t) => t.name);
 
 export function validateBackupPayload(parsed: unknown): parsed is DatabaseState {
   if (!parsed || typeof parsed !== 'object') return false;
@@ -711,8 +702,7 @@ export function validateBackupPayload(parsed: unknown): parsed is DatabaseState 
 }
 
 // ============================================================================
-// Bảng 2.8 — CN3.4: Hàm cắt theo chỉ tiêu (catTheoChiTieu) với tiêu chí phụ,
-// cờ CanHDTS và mã lần chạy (maLanChay)
+// CN3.4 — Hàm cắt theo chỉ tiêu (catTheoChiTieu) dùng TIEUCHI_PHU & DIEMTHI(MaTS)
 // ============================================================================
 
 export const DEFAULT_TIEU_CHI_PHU_ORDER: TieBreakerCriterionKey[] = [
@@ -745,7 +735,7 @@ export interface CatTheoChiTieuResult {
   MaNganh: string;
   MaVung: VungTuyenSinh;
   GioiTinh: GioiTinh;
-  SoChiTieu: number;
+  SoLuong: number;
   DiemChuanApDung: number;
   DiemChuanDeXuatTuDong: number;
   tieuChiPhuOrder: TieBreakerCriterionKey[];
@@ -771,7 +761,7 @@ function compareByCriterion(
     case 'DIEM_MON_2':
       return b.diemMon2 - a.diemMon2;
     case 'THU_TU_NV':
-      return a.thuTuNV - b.thuTuNV; // NV1 ưu tiên hơn NV2
+      return a.thuTuNV - b.thuTuNV;
     case 'DIEM_UU_TIEN_GOC':
       return b.diemUuTienGoc - a.diemUuTienGoc;
   }
@@ -782,58 +772,56 @@ export function generateRunId(maDot: string, runIndex: number): string {
   return `RUN-${maDot}-${String(safeIdx).padStart(3, '0')}`;
 }
 
-/**
- * CN3.4 — Cắt theo chỉ tiêu có thứ tự tiêu chí phụ cấu hình được, cờ CanHDTS và mã lần chạy.
- * - Sắp xếp thí sinh DU_DK_XET giảm dần theo DiemXetTuyen, sau đó lần lượt theo tieuChiPhuOrder.
- * - Khi có nhiều thí sinh bằng điểm tại ngưỡng cắt vượt chỉ tiêu: áp dụng tiêu chí phụ để tách biên;
- *   nếu cặp biên (slot cuối và thí sinh ngay sau) vẫn hòa toàn bộ tiêu chí phụ, hoặc số thí sinh
- *   lớn hơn hẳn ngưỡng đã vượt chỉ tiêu => bật cờ CanHDTS = true.
- */
 export function catTheoChiTieu(
   chiTieu: CHITIEU,
   db: DatabaseState,
   options: CatTheoChiTieuOptions = {}
 ): CatTheoChiTieuResult {
+  const configuredFromTable = db.TIEUCHI_PHU.filter(
+    (tc) => tc.MaNganh === chiTieu.MaNganh
+  )
+    .sort((a, b) => a.ThuTu - b.ThuTu)
+    .map((tc) => tc.CotSoSanh);
+
   const tieuChiPhuOrder =
     options.tieuChiPhuOrder && options.tieuChiPhuOrder.length > 0
       ? options.tieuChiPhuOrder
-      : DEFAULT_TIEU_CHI_PHU_ORDER;
+      : configuredFromTable.length > 0
+        ? configuredFromTable
+        : DEFAULT_TIEU_CHI_PHU_ORDER;
   const maLanChay =
     options.maLanChay ?? generateRunId(chiTieu.MaDot, options.runIndex ?? 1);
 
   const tsMap = new Map(db.THISINH_CB.map((t) => [t.MaTS, t]));
-  const dtMap = new Map(db.DOITUONG_UT.map((d) => [d.MaDT, d.DiemCong]));
-  const kvMap = new Map(db.KHUVUC_UT.map((k) => [k.MaKV, k.DiemCong]));
+  const dtMap = new Map(db.DOITUONG_UT.map((d) => [d.MaDT, d.DiemUT]));
+  const kvMap = new Map(db.KHUVUC_UT.map((k) => [k.MaKV, k.DiemUT]));
+  const scoreMap = buildDiemXetTuyenMap(db.NGUYENVONG);
 
-  // Map điểm thi theo MaHS -> MaMon -> Diem
-  const diemThiByHs = new Map<string, Map<string, number>>();
+  // DIEMTHI khóa theo MaTS
+  const diemThiByMaTS = new Map<number, Map<string, number>>();
   for (const dt of db.DIEMTHI) {
-    let m = diemThiByHs.get(dt.MaHS);
+    let m = diemThiByMaTS.get(dt.MaTS);
     if (!m) {
       m = new Map<string, number>();
-      diemThiByHs.set(dt.MaHS, m);
+      diemThiByMaTS.set(dt.MaTS, m);
     }
     m.set(dt.MaMon, dt.Diem);
   }
 
-  // Map môn thứ 2 của từng tổ hợp
-  const mon2ByToHop = new Map<string, string>();
+  // Lấy môn thứ 2 của từng tổ hợp từ TOHOP_MON
+  const monsByToHop = new Map<string, string[]>();
   for (const tm of db.TOHOP_MON) {
-    if (tm.ThuTu === 2) {
-      mon2ByToHop.set(tm.MaToHop, tm.MaMon);
-    }
+    const arr = monsByToHop.get(tm.MaToHop) ?? [];
+    arr.push(tm.MaMon);
+    monsByToHop.set(tm.MaToHop, arr);
   }
 
-  // Map nguyện vọng ứng với (MaHS, MaNganh)
-  const nvByHs = new Map<string, { thuTuNV: number; diemUuTienGoc: number }>();
+  const nvByHs = new Map<string, number>();
   for (const nv of db.NGUYENVONG) {
     if (nv.MaNganh === chiTieu.MaNganh) {
       const prev = nvByHs.get(nv.MaHS);
-      if (!prev || nv.ThuTuNV < prev.thuTuNV) {
-        nvByHs.set(nv.MaHS, {
-          thuTuNV: nv.ThuTuNV,
-          diemUuTienGoc: nv.DiemUuTienGoc,
-        });
+      if (prev === undefined || nv.ThuTu < prev) {
+        nvByHs.set(nv.MaHS, nv.ThuTu);
       }
     }
   }
@@ -843,32 +831,37 @@ export function catTheoChiTieu(
     if (hs.TrangThai !== 'DU_DK_XET') return false;
     const ts = tsMap.get(hs.MaTS);
     if (!ts) return false;
-    return ts.Vung === chiTieu.MaVung && ts.GioiTinh === chiTieu.GioiTinh;
+    return (
+      getCandidateVung(db.TINH, ts.MaTinh) === chiTieu.MaVung &&
+      ts.GioiTinh === chiTieu.GioiTinh
+    );
   }).map((hs) => {
     const ts = tsMap.get(hs.MaTS)!;
-    const scores = diemThiByHs.get(hs.MaHS);
-    const maMon2 = mon2ByToHop.get(hs.ToHop) ?? 'LY';
-    const diemToan = scores?.get('TOAN') ?? Number((hs.DiemXetTuyen / 3).toFixed(2));
-    const diemMon2 = scores?.get(maMon2) ?? Number((hs.DiemXetTuyen / 3).toFixed(2));
-    const nvInfo = nvByHs.get(hs.MaHS);
-    const fallbackUt = Number(
-      ((dtMap.get(ts.MaDT) ?? 0) + (kvMap.get(ts.MaKV) ?? 0)).toFixed(2)
+    const score = scoreMap.get(hs.MaHS) ?? 0;
+    const scores = diemThiByMaTS.get(hs.MaTS);
+    const mons = monsByToHop.get(hs.MaToHop) ?? ['TOAN', 'LY', 'HOA'];
+    const maMon2 = mons[1] ?? 'LY';
+    const diemToan = scores?.get('TOAN') ?? Number((score / 3).toFixed(2));
+    const diemMon2 = scores?.get(maMon2) ?? Number((score / 3).toFixed(2));
+    const diemUuTienGoc = Number(
+      ((ts.MaDT ? dtMap.get(ts.MaDT) ?? 0 : 0) + (kvMap.get(ts.MaKV) ?? 0)).toFixed(2)
     );
     return {
       hs,
       ts,
+      vung: getCandidateVung(db.TINH, ts.MaTinh),
+      score,
       diemToan,
       diemMon2,
       maMon2,
-      thuTuNV: nvInfo?.thuTuNV ?? 1,
-      diemUuTienGoc: nvInfo?.diemUuTienGoc ?? fallbackUt,
+      thuTuNV: nvByHs.get(hs.MaHS) ?? 1,
+      diemUuTienGoc,
     };
   });
 
-  // Sắp xếp theo Điểm xét tuyển giảm dần, tiếp đến tiêu chí phụ theo đúng thứ tự cấu hình
   rawList.sort((a, b) => {
-    if (Math.abs(b.hs.DiemXetTuyen - a.hs.DiemXetTuyen) >= 0.0001) {
-      return b.hs.DiemXetTuyen - a.hs.DiemXetTuyen;
+    if (Math.abs(b.score - a.score) >= 0.0001) {
+      return b.score - a.score;
     }
     for (const crit of tieuChiPhuOrder) {
       const diff = compareByCriterion(a, b, crit);
@@ -877,8 +870,8 @@ export function catTheoChiTieu(
     return a.hs.MaHS.localeCompare(b.hs.MaHS);
   });
 
-  const sortedScores = rawList.map((r) => r.hs.DiemXetTuyen);
-  const autoCutoff = computeAutoProposedCutoff(sortedScores, chiTieu.SoChiTieu);
+  const sortedScores = rawList.map((r) => r.score);
+  const autoCutoff = computeAutoProposedCutoff(sortedScores, chiTieu.SoLuong);
   const existingDc = db.DIEMCHUAN.find(
     (d) =>
       d.MaDot === chiTieu.MaDot &&
@@ -890,28 +883,25 @@ export function catTheoChiTieu(
     options.cutoffOverride !== undefined && Number.isFinite(options.cutoffOverride)
       ? Number(options.cutoffOverride.toFixed(2))
       : existingDc
-        ? Number(existingDc.DiemChuan.toFixed(2))
+        ? Number(existingDc.Diem.toFixed(2))
         : autoCutoff;
 
-  const strictlyAbove = rawList.filter((r) => r.hs.DiemXetTuyen > appliedCutoff + 0.0001);
-  const atCutoff = rawList.filter(
-    (r) => Math.abs(r.hs.DiemXetTuyen - appliedCutoff) < 0.0001
-  );
+  const strictlyAbove = rawList.filter((r) => r.score > appliedCutoff + 0.0001);
+  const atCutoff = rawList.filter((r) => Math.abs(r.score - appliedCutoff) < 0.0001);
 
-  const remainingSlots = Math.max(0, chiTieu.SoChiTieu - strictlyAbove.length);
+  const remainingSlots = Math.max(0, chiTieu.SoLuong - strictlyAbove.length);
   const tieuChiPhuDaDung: TieBreakerCriterionKey[] = [];
   let CanHDTS = false;
   let lyDoCanHDTS = '';
   let boundaryCriterion: TieBreakerCriterionKey | 'UNRESOLVED' | undefined;
 
-  // Kiểm tra tình huống vượt chỉ tiêu hoặc hòa tiêu chí phụ tại ranh giới
-  if (strictlyAbove.length > chiTieu.SoChiTieu) {
+  if (strictlyAbove.length > chiTieu.SoLuong) {
     CanHDTS = true;
-    lyDoCanHDTS = `Số thí sinh có điểm lớn hơn ngưỡng (${strictlyAbove.length}) vượt chỉ tiêu (${chiTieu.SoChiTieu}) — cần HĐTS điều chỉnh mức điểm chuẩn hoặc xin tăng chỉ tiêu.`;
+    lyDoCanHDTS = `Số thí sinh có điểm lớn hơn ngưỡng (${strictlyAbove.length}) vượt chỉ tiêu (${chiTieu.SoLuong}) — cần HĐTS điều chỉnh mức điểm chuẩn hoặc xin tăng chỉ tiêu.`;
   } else if (atCutoff.length > remainingSlots && atCutoff.length >= 2) {
     if (remainingSlots === 0) {
       CanHDTS = true;
-      lyDoCanHDTS = `Chỉ tiêu (${chiTieu.SoChiTieu}) đã đủ từ nhóm điểm cao hơn ngưỡng nhưng còn ${atCutoff.length} thí sinh bằng điểm chuẩn (${appliedCutoff.toFixed(2)}) — cần HĐTS xem xét.`;
+      lyDoCanHDTS = `Chỉ tiêu (${chiTieu.SoLuong}) đã đủ từ nhóm điểm cao hơn ngưỡng nhưng còn ${atCutoff.length} thí sinh bằng điểm chuẩn (${appliedCutoff.toFixed(2)}) — cần HĐTS xem xét.`;
     } else {
       const lastIn = atCutoff[remainingSlots - 1];
       const firstOut = atCutoff[remainingSlots];
@@ -940,9 +930,7 @@ export function catTheoChiTieu(
   }
   if (atCutoff.length <= remainingSlots) {
     for (const r of atCutoff) admittedSet.add(r.hs.MaHS);
-  } else if (CanHDTS && strictlyAbove.length <= chiTieu.SoChiTieu && remainingSlots > 0) {
-    // Hòa toàn bộ tiêu chí phụ tại ranh giới: tạm xếp toàn bộ nhóm hòa vào trạng thái chờ HĐTS,
-    // đánh dấu tất cả thí sinh >= appliedCutoff cho đến hết nhóm hòa để HĐTS nhìn rõ phần vượt.
+  } else if (CanHDTS && strictlyAbove.length <= chiTieu.SoLuong && remainingSlots > 0) {
     const lastIn = atCutoff[remainingSlots - 1];
     for (let idx = 0; idx < atCutoff.length; idx += 1) {
       const cand = atCutoff[idx];
@@ -954,21 +942,18 @@ export function catTheoChiTieu(
       }
     }
   } else {
-    // Tiêu chí phụ đã phân định rõ ràng: cắt đúng remainingSlots thí sinh đầu tiên trong atCutoff
     for (let idx = 0; idx < Math.min(remainingSlots, atCutoff.length); idx += 1) {
       admittedSet.add(atCutoff[idx].hs.MaHS);
     }
   }
 
   const candidates: CatTheoChiTieuCandidate[] = rawList.map((r, index) => {
-    const isAtCutoff = Math.abs(r.hs.DiemXetTuyen - appliedCutoff) < 0.0001;
+    const isAtCutoff = Math.abs(r.score - appliedCutoff) < 0.0001;
     const isTiedAtCutoff = atCutoff.length >= 2 && isAtCutoff;
     let projectedStatus: 'TRUNG_TUYEN' | 'DU_BI' | 'KHONG_TRUNG_TUYEN';
     if (admittedSet.has(r.hs.MaHS)) {
       projectedStatus = 'TRUNG_TUYEN';
-    } else if (
-      r.hs.DiemXetTuyen >= Number((appliedCutoff - RESERVE_SCORE_MARGIN).toFixed(2))
-    ) {
+    } else if (r.score >= Number((appliedCutoff - RESERVE_SCORE_MARGIN).toFixed(2))) {
       projectedStatus = 'DU_BI';
     } else {
       projectedStatus = 'KHONG_TRUNG_TUYEN';
@@ -980,11 +965,11 @@ export function catTheoChiTieu(
       HoTen: r.ts.HoTen,
       NgaySinh: r.ts.NgaySinh,
       GioiTinh: r.ts.GioiTinh,
-      Vung: r.ts.Vung,
+      Vung: r.vung,
       MaDV: r.hs.MaDV,
       MaNganh: r.hs.MaNganh,
-      ToHop: r.hs.ToHop,
-      DiemXetTuyen: r.hs.DiemXetTuyen,
+      MaToHop: r.hs.MaToHop,
+      DiemXetTuyen: r.score,
       TrangThaiHienTai: r.hs.TrangThai,
       projectedStatus,
       isTiedAtCutoff,
@@ -1006,8 +991,8 @@ export function catTheoChiTieu(
     (c) => c.projectedStatus === 'KHONG_TRUNG_TUYEN'
   );
   const fillRate =
-    chiTieu.SoChiTieu > 0
-      ? Math.round((trungTuyen.length / chiTieu.SoChiTieu) * 1000) / 10
+    chiTieu.SoLuong > 0
+      ? Math.round((trungTuyen.length / chiTieu.SoLuong) * 1000) / 10
       : 0;
 
   return {
@@ -1017,7 +1002,7 @@ export function catTheoChiTieu(
     MaNganh: chiTieu.MaNganh,
     MaVung: chiTieu.MaVung,
     GioiTinh: chiTieu.GioiTinh,
-    SoChiTieu: chiTieu.SoChiTieu,
+    SoLuong: chiTieu.SoLuong,
     DiemChuanApDung: appliedCutoff,
     DiemChuanDeXuatTuDong: autoCutoff,
     tieuChiPhuOrder,
@@ -1032,10 +1017,6 @@ export function catTheoChiTieu(
     fillRate,
   };
 }
-
-// ============================================================================
-// Bảng 2.8 — CN3.5 & CN4.4: Chuỗi phê duyệt điểm chuẩn & Quy tắc 2 người duyệt
-// ============================================================================
 
 export function createDefaultCutoffWorkflow(maDot: string): CutoffApprovalWorkflow {
   return {
@@ -1058,13 +1039,9 @@ export function createDefaultCutoffWorkflow(maDot: string): CutoffApprovalWorkfl
   };
 }
 
-/**
- * Kiểm tra quy tắc 2 người độc lập xác nhận (áp dụng cho CN3.5 công bố điểm chuẩn
- * và CN4.4 phê duyệt xét tuyển bổ sung DU_BI -> TRUNG_TUYEN).
- */
 export function canConfirmDualApproval(
   firstSigner: ApprovalSignerInfo | null,
-  secondMaND: string
+  secondMaND: number
 ): { ok: true } | { ok: false; error: string } {
   if (!firstSigner) {
     return { ok: true };
@@ -1072,9 +1049,71 @@ export function canConfirmDualApproval(
   if (firstSigner.MaND === secondMaND) {
     return {
       ok: false,
-      error: `Người xác nhận thứ 2 phải khác người xác nhận thứ 1 (${firstSigner.HoTen} — ${firstSigner.MaND}).`,
+      error: `Người xác nhận thứ 2 phải khác người xác nhận thứ 1 (${firstSigner.HoTen} — ND#${firstSigner.MaND}).`,
     };
   }
   return { ok: true };
+}
+
+export function applyCutoffSimulation(
+  db: DatabaseState,
+  maDot: string,
+  cutoffs: Record<string, number>
+): {
+  groupSummaries: Array<{
+    MaNganh: string;
+    MaVung: VungTuyenSinh;
+    GioiTinh: GioiTinh;
+    diemChuan: number;
+    soTrungTuyen: number;
+    soDuBi: number;
+  }>;
+  candidateOutcomes: Array<{
+    MaHS: string;
+    DiemXetTuyen: number;
+    diemChuan: number;
+    ketQua: 'TRUNG_TUYEN' | 'DU_BI' | 'KHONG_TRUNG_TUYEN';
+  }>;
+} {
+  const ctRows = db.CHITIEU.filter((c) => c.MaDot === maDot);
+  const groupSummaries: Array<{
+    MaNganh: string;
+    MaVung: VungTuyenSinh;
+    GioiTinh: GioiTinh;
+    diemChuan: number;
+    soTrungTuyen: number;
+    soDuBi: number;
+  }> = [];
+  const candidateOutcomes: Array<{
+    MaHS: string;
+    DiemXetTuyen: number;
+    diemChuan: number;
+    ketQua: 'TRUNG_TUYEN' | 'DU_BI' | 'KHONG_TRUNG_TUYEN';
+  }> = [];
+
+  for (const ct of ctRows) {
+    const key = makeQuotaKey(ct.MaNganh, ct.MaVung, ct.GioiTinh);
+    const res = catTheoChiTieu(ct, db, {
+      cutoffOverride: cutoffs[key],
+    });
+    groupSummaries.push({
+      MaNganh: ct.MaNganh,
+      MaVung: ct.MaVung,
+      GioiTinh: ct.GioiTinh,
+      diemChuan: res.DiemChuanApDung,
+      soTrungTuyen: res.trungTuyen.length,
+      soDuBi: res.duBi.length,
+    });
+    for (const cand of res.candidates) {
+      candidateOutcomes.push({
+        MaHS: cand.MaHS,
+        DiemXetTuyen: cand.DiemXetTuyen,
+        diemChuan: res.DiemChuanApDung,
+        ketQua: cand.projectedStatus,
+      });
+    }
+  }
+
+  return { groupSummaries, candidateOutcomes };
 }
 

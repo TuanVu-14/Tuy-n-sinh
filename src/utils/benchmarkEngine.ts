@@ -3,6 +3,8 @@ import { computeAdmissionScore } from './admissionLogic';
 import {
   applyOfflineOperationToServer,
   createOfflineOperation,
+  formatRowVersionHex,
+  parseRowVersionNumber,
   resolveConflictSelection,
 } from './offlineSyncEngine';
 import {
@@ -82,17 +84,12 @@ function nowStampShort(): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
-/**
- * TN01: Nhập & kiểm định thực tế 500 hồ sơ sơ tuyển.
- */
 export async function runBenchmarkTN01(db: DatabaseState): Promise<BenchmarkTestResult> {
   const def = BENCHMARK_DEFINITIONS[0];
   const t0 = performance.now();
 
   const validPairs = new Set(
-    db.NGANH_TOHOP.filter((nt) => nt.TrangThai === 'HoatDong').map(
-      (nt) => `${nt.MaNganh}::${nt.MaToHop}`
-    )
+    db.NGANH_TOHOP.map((nt) => `${nt.MaNganh}::${nt.MaToHop}`)
   );
   const seenCccd = new Set<string>();
   const majors = ['CNTT', 'ATTT', 'KTDT'];
@@ -103,7 +100,7 @@ export async function runBenchmarkTN01(db: DatabaseState): Promise<BenchmarkTest
 
   for (let i = 1; i <= 500; i += 1) {
     const isFemale = i % 5 === 0;
-    const gender = isFemale ? 'Nu' : 'Nam';
+    const gender = isFemale ? 'F' : 'M';
     const year = i % 3 === 0 ? 2007 : 2008;
     const yy = String(year).slice(-2);
     const genderDigit = isFemale ? '3' : '2';
@@ -151,9 +148,6 @@ export async function runBenchmarkTN01(db: DatabaseState): Promise<BenchmarkTest
   };
 }
 
-/**
- * TN02: 20 tra cứu hồ sơ & xác thực mã QR đồng thời (Promise.all).
- */
 export async function runBenchmarkTN02(db: DatabaseState): Promise<BenchmarkTestResult> {
   const def = BENCHMARK_DEFINITIONS[1];
   const sampleHosos = db.HOSO.slice(0, 20);
@@ -191,15 +185,12 @@ export async function runBenchmarkTN02(db: DatabaseState): Promise<BenchmarkTest
   };
 }
 
-/**
- * TN03: Xét tuyển 4.000 hồ sơ / 8.000 nguyện vọng trên bộ nhớ tạm.
- */
 export async function runBenchmarkTN03(): Promise<BenchmarkTestResult> {
   const def = BENCHMARK_DEFINITIONS[2];
   const t0 = performance.now();
 
   const totalCandidates = 4000;
-  const wishesPerCandidate = 2; // 8.000 nguyện vọng
+  const wishesPerCandidate = 2;
   const quotas: Record<string, number> = {
     CNTT: 220,
     ATTT: 160,
@@ -242,7 +233,6 @@ export async function runBenchmarkTN03(): Promise<BenchmarkTestResult> {
     }
   }
 
-  // Sắp xếp toàn bộ 8.000 nguyện vọng theo ĐXT giảm dần, tiêu chí phụ (Toán, Môn 2, NV)
   wishes.sort((a, b) => {
     if (b.dxt !== a.dxt) return b.dxt - a.dxt;
     if (b.diemToan !== a.diemToan) return b.diemToan - a.diemToan;
@@ -250,7 +240,6 @@ export async function runBenchmarkTN03(): Promise<BenchmarkTestResult> {
     return a.thuTuNV - b.thuTuNV;
   });
 
-  // Lọc trúng tuyển mỗi thí sinh tối đa 1 nguyện vọng cao nhất theo chỉ tiêu từng ngành
   const admittedCandidate = new Set<string>();
   const filledByMajor: Record<string, number> = { CNTT: 0, ATTT: 0, KTDT: 0 };
   const reserveByMajor: Record<string, number> = { CNTT: 0, ATTT: 0, KTDT: 0 };
@@ -287,28 +276,20 @@ export async function runBenchmarkTN03(): Promise<BenchmarkTestResult> {
   };
 }
 
-/**
- * TN04: Ngắt mạng 10 thí sinh nhập học rồi nối lại đồng bộ (kèm kiểm tra chống trùng operationId).
- */
 export async function runBenchmarkTN04(): Promise<BenchmarkTestResult> {
   const def = BENCHMARK_DEFINITIONS[3];
   const t0 = performance.now();
 
   let serverList: NHAPHOC[] = Array.from({ length: 10 }, (_, idx) => ({
-    MaHS: `OFF26-${String(idx + 1).padStart(3, '0')}`,
+    MaHS: `HS26-${String(9001 + idx)}`,
     NgayDen: '',
-    KetQuaHoSoGoc: 'ChuaKiemTra',
-    KetQuaThamTra: 'ChuaKiemTra',
-    KetQuaPhucTra: 'ChuaKiemTra',
     TrangThai: 'ChoDen',
-    HeTieuDoan: 'HE1_TD1',
     PhienBan: 1,
-    MaThaoTacCuoi: 'INIT',
-    NguoiTao: 'ND005',
-    NgayTao: '2026-08-26 08:00',
-    NguoiSua: 'ND005',
-    NgaySua: '2026-08-26 08:00',
-    MaKiemTra: `INIT-MAC-${idx}`,
+    NguoiTao: 5,
+    NgayTao: '2026-08-26 08:00:00',
+    NguoiSua: 5,
+    NgaySua: '2026-08-26 08:00:00',
+    MaKiemTra: `${String(idx + 1).padStart(64, '0')}`,
   }));
 
   const queue = serverList.map((row) =>
@@ -317,18 +298,17 @@ export async function runBenchmarkTN04(): Promise<BenchmarkTestResult> {
       baseVersion: 1,
       payload: {
         NgayDen: '2026-08-27',
-        KetQuaHoSoGoc: 'Dat',
-        KetQuaThamTra: 'Dat',
-        KetQuaPhucTra: 'Dat',
+        KQDoiChieu: 'DAT',
+        KQThamTra: 'DAT',
+        KQKham: 'DAT',
       },
       deviceLabel: 'BAN_TIEP_NHAN_OFFLINE_01',
-      actorMaND: 'ND005',
+      actorMaND: 5,
       actorName: 'Đại úy Lê Quang Huy',
-      createdAt: '2026-08-27 09:15',
+      createdAt: '2026-08-27 09:15:00',
     })
   );
 
-  // Mô phỏng nối mạng và đồng bộ 10 thao tác + gửi lặp lại 2 thao tác đầu để kiểm chứng Idempotency
   let appliedIds: string[] = [];
   let syncedCount = 0;
   let skippedDupCount = 0;
@@ -338,7 +318,7 @@ export async function runBenchmarkTN04(): Promise<BenchmarkTestResult> {
       serverList,
       appliedIds,
       op,
-      '2026-08-27 10:00'
+      '2026-08-27 10:00:00'
     );
     serverList = res.nextNhapHocList;
     appliedIds = res.nextAppliedOperationIds;
@@ -347,7 +327,7 @@ export async function runBenchmarkTN04(): Promise<BenchmarkTestResult> {
   }
 
   const allAtV2 = serverList.every(
-    (r) => r.PhienBan === 2 && r.TrangThai === 'DuDieuKienNhapHoc'
+    (r) => parseRowVersionNumber(r.PhienBan) === 2 && r.TrangThai === 'DuDieuKienNhapHoc'
   );
   const measuredMs = Math.max(0.5, Math.round((performance.now() - t0) * 10) / 10);
   const passed =
@@ -369,89 +349,90 @@ export async function runBenchmarkTN04(): Promise<BenchmarkTestResult> {
   };
 }
 
-/**
- * TN05: Xung đột 2 máy trạm cùng sửa 1 thí sinh nhập học từ v1, phát hiện CONFLICT và Trưởng bàn chọn bản giữ lại.
- */
 export async function runBenchmarkTN05(): Promise<BenchmarkTestResult> {
   const def = BENCHMARK_DEFINITIONS[4];
   const t0 = performance.now();
 
   let serverList: NHAPHOC[] = [
     {
-      MaHS: 'HS2026-CONFLICT',
+      MaHS: 'HS26-9901',
       NgayDen: '2026-08-27',
-      KetQuaHoSoGoc: 'Dat',
-      KetQuaThamTra: 'ChuaKiemTra',
-      KetQuaPhucTra: 'ChuaKiemTra',
+      KQDoiChieu: 'DAT',
       TrangThai: 'DaDenLamThuTuc',
-      HeTieuDoan: 'HE1_TD1',
       PhienBan: 1,
-      MaThaoTacCuoi: 'INIT',
-      NguoiTao: 'ND005',
-      NgayTao: '2026-08-27 08:00',
-      NguoiSua: 'ND005',
-      NgaySua: '2026-08-27 08:00',
-      MaKiemTra: 'MAC-V1',
+      NguoiTao: 5,
+      NgayTao: '2026-08-27 08:00:00',
+      NguoiSua: 5,
+      NgaySua: '2026-08-27 08:00:00',
+      MaKiemTra: '1'.repeat(64),
     },
   ];
   let appliedIds: string[] = [];
 
   const opDevice1 = createOfflineOperation({
-    maHS: 'HS2026-CONFLICT',
+    maHS: 'HS26-9901',
     baseVersion: 1,
     payload: {
       NgayDen: '2026-08-27',
-      KetQuaHoSoGoc: 'Dat',
-      KetQuaThamTra: 'Dat',
-      KetQuaPhucTra: 'ChuaKiemTra',
+      KQDoiChieu: 'DAT',
+      KQThamTra: 'DAT',
     },
     deviceLabel: 'MAY_BAN_THAM_TRA_01',
-    actorMaND: 'ND007',
+    actorMaND: 7,
     actorName: 'Thiếu tá Hoàng Văn Quyết',
-    createdAt: '2026-08-27 09:30',
+    createdAt: '2026-08-27 09:30:00',
   });
 
   const opDevice2 = createOfflineOperation({
-    maHS: 'HS2026-CONFLICT',
+    maHS: 'HS26-9901',
     baseVersion: 1,
     payload: {
       NgayDen: '2026-08-27',
-      KetQuaHoSoGoc: 'Dat',
-      KetQuaThamTra: 'CanBoSung',
-      KetQuaPhucTra: 'Dat',
+      KQDoiChieu: 'DAT',
+      KQThamTra: 'KHONG_DAT',
+      KQKham: 'DAT',
+      LyDo: 'Cần xác minh bổ sung hồ sơ gốc',
     },
     deviceLabel: 'MAY_BAN_PHUC_TRA_02',
-    actorMaND: 'ND006',
+    actorMaND: 6,
     actorName: 'Trung tá BS Nguyễn Thị Hạnh',
-    createdAt: '2026-08-27 09:32',
+    createdAt: '2026-08-27 09:32:00',
   });
 
-  // Máy 1 đồng bộ trước -> thành công lên v2
-  const r1 = applyOfflineOperationToServer(serverList, appliedIds, opDevice1, '2026-08-27 09:40');
+  const r1 = applyOfflineOperationToServer(
+    serverList,
+    appliedIds,
+    opDevice1,
+    '2026-08-27 09:40:00'
+  );
   serverList = r1.nextNhapHocList;
   appliedIds = r1.nextAppliedOperationIds;
 
-  // Máy 2 đồng bộ sau dựa trên v1 -> phát hiện CONFLICT (v1 != v2)
-  const r2 = applyOfflineOperationToServer(serverList, appliedIds, opDevice2, '2026-08-27 09:41');
+  const r2 = applyOfflineOperationToServer(
+    serverList,
+    appliedIds,
+    opDevice2,
+    '2026-08-27 09:41:00'
+  );
 
-  // Trưởng bàn chọn áp dụng bản Máy 2 -> nâng lên v3
   const rResolve = resolveConflictSelection(
     serverList,
     appliedIds,
     opDevice2,
     'APPLY_OFFLINE',
-    'ND004',
-    '2026-08-27 09:45'
+    4,
+    '2026-08-27 09:45:00'
   );
   serverList = rResolve.nextNhapHocList;
 
   const finalRec = serverList[0];
+  const finalVer = parseRowVersionNumber(finalRec.PhienBan);
   const measuredMs = Math.max(0.5, Math.round((performance.now() - t0) * 10) / 10);
   const passed =
     r1.outcome === 'SYNCED' &&
     r2.outcome === 'CONFLICT' &&
-    r2.serverSnapshot?.PhienBan === 2 &&
-    finalRec.PhienBan === 3 &&
+    parseRowVersionNumber(r2.serverSnapshot?.PhienBan) === 2 &&
+    finalVer === 3 &&
     measuredMs <= def.thresholdMs;
 
   return {
@@ -461,7 +442,7 @@ export async function runBenchmarkTN05(): Promise<BenchmarkTestResult> {
     measuredMs,
     thresholdMs: def.thresholdMs,
     passed,
-    metricsSummary: `Phát hiện CONFLICT (v1 ≠ v2) & giải quyết thành công lên v${finalRec.PhienBan}`,
+    metricsSummary: `Phát hiện CONFLICT (v1 ≠ v2) & giải quyết thành công lên v${finalVer}`,
     detail: `Máy 1 đồng bộ v1→v2; Máy 2 gửi từ v1 bị giữ lại so sánh 2 bản cạnh nhau; Trưởng bàn chốt phương án nâng lên v3 an toàn.`,
     executedAt: nowStampShort(),
   };

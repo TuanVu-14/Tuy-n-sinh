@@ -1,12 +1,13 @@
 import type {
   DatabaseState,
   GioiTinh,
+  PhanLoaiSucKhoe,
   ToHopXetTuyen,
   TrangThaiHoSo,
-  VungTuyenSinh,
 } from '../types/schema';
 import { getThamSoNumber } from './admissionLogic';
 import { hmacSha256Hex, sha256WebCryptoHex } from './crypto';
+import { getHosoMissingDocLabels, getOpenPhieuBoSung } from './schemaHelpers';
 import { DEFAULT_CHUYEN_TRANGTHAI_HOPLE } from './stateMachine';
 
 export interface RequiredDocumentItem {
@@ -15,11 +16,11 @@ export interface RequiredDocumentItem {
 }
 
 export const REQUIRED_DOCUMENTS: RequiredDocumentItem[] = [
-  { id: 'PHIEU_DK', label: 'Phiếu đăng ký sơ tuyển (có dấu Ban TSQS)' },
-  { id: 'HOC_BA', label: 'Bản sao Học bạ THPT (đã công chứng)' },
-  { id: 'SUC_KHOE', label: 'Phiếu khám sức khỏe sơ tuyển quân sự' },
-  { id: 'LY_LICH', label: 'Bản thẩm tra, xác minh lý lịch chính trị' },
-  { id: 'GIAY_KS_ANH', label: 'Bản sao Giấy khai sinh & 04 ảnh 4×6 nền xanh' },
+  { id: 'GT01', label: 'Phiếu đăng ký sơ tuyển (có dấu Ban TSQS)' },
+  { id: 'GT02', label: 'Bản sao Học bạ THPT (đã công chứng)' },
+  { id: 'GT03', label: 'Phiếu khám sức khỏe sơ tuyển quân sự' },
+  { id: 'GT04', label: 'Bản thẩm tra, xác minh lý lịch chính trị' },
+  { id: 'GT05', label: 'Bản sao Giấy khai sinh & 04 ảnh 4×6 nền xanh' },
 ];
 
 export const VALID_MAJOR_COMBINATIONS: Record<string, ToHopXetTuyen[]> = {
@@ -28,10 +29,6 @@ export const VALID_MAJOR_COMBINATIONS: Record<string, ToHopXetTuyen[]> = {
   KTDT: ['A00', 'A01'],
 };
 
-/**
- * Bảng quyết định 8 cột chuẩn nghiệp vụ CN2.2 (C1 – C8), bao gồm cả C6 (CCCD không khớp GT/NS)
- * và C7 (Từ chối do trùng CCCD trong cùng đợt tuyển sinh).
- */
 export type DecisionColumnId = 'C1' | 'C2' | 'C3' | 'C4' | 'C5' | 'C6' | 'C7' | 'C8';
 
 export interface DecisionTableColumn {
@@ -157,13 +154,6 @@ export interface CccdStructureValidation {
   errors: string[];
 }
 
-/**
- * Kiểm tra cấu trúc CCCD 12 số Việt Nam (CN2.2):
- * - Vị trí 1–3: Mã tỉnh/TP (3 chữ số)
- * - Vị trí 4: Mã thế kỷ & giới tính (1900–1999: Nam=0, Nữ=1; 2000–2099: Nam=2, Nữ=3; 2100–2199: Nam=4, Nữ=5)
- * - Vị trí 5–6: 2 chữ số cuối của năm sinh (YY)
- * - Vị trí 7–12: 6 chữ số ngẫu nhiên
- */
 export function validateCccdStructure(
   cccd: string,
   gioiTinh: GioiTinh,
@@ -200,9 +190,8 @@ export function validateCccdStructure(
   }
 
   const birthYear = Number.parseInt(yearMatch[1], 10);
-  const centuryOffset =
-    birthYear >= 2100 ? 4 : birthYear >= 2000 ? 2 : 0;
-  const expectedGenderDigit = String(centuryOffset + (gioiTinh === 'Nam' ? 0 : 1));
+  const centuryOffset = birthYear >= 2100 ? 4 : birthYear >= 2000 ? 2 : 0;
+  const expectedGenderDigit = String(centuryOffset + (gioiTinh === 'M' ? 0 : 1));
   const actualGenderDigit = clean[3];
   const expectedBirthYear2 = String(birthYear % 100).padStart(2, '0');
   const actualBirthYear2 = clean.slice(4, 6);
@@ -212,7 +201,7 @@ export function validateCccdStructure(
 
   if (!genderMatches) {
     errors.push(
-      `CCCD không khớp giới tính/thế kỷ: ký tự thứ 4 là "${actualGenderDigit}", phải là "${expectedGenderDigit}" (${gioiTinh === 'Nam' ? 'Nam' : 'Nữ'} sinh năm ${birthYear}).`
+      `CCCD không khớp giới tính/thế kỷ: ký tự thứ 4 là "${actualGenderDigit}", phải là "${expectedGenderDigit}" (${gioiTinh === 'M' ? 'Nam' : 'Nữ'} sinh năm ${birthYear}).`
     );
   }
   if (!birthYearMatches) {
@@ -240,9 +229,6 @@ export interface BatchDispatchCountCheck {
   message: string;
 }
 
-/**
- * CN2.1: Kiểm tra số dòng hồ sơ trong tệp nhập theo lô phải bằng đúng số hồ sơ ghi trong công văn.
- */
 export function validateBatchDispatchCount(
   recordCount: number,
   declaredDispatchCount: number
@@ -275,19 +261,24 @@ export interface IntakeCandidateDraft {
   HoTen: string;
   NgaySinh: string;
   GioiTinh: GioiTinh;
-  Vung: VungTuyenSinh;
+  MaTinh: string;
+  MaDT?: string;
+  MaKV?: string;
+  LaQuanNhan?: 0 | 1;
   MaDot: string;
   MaDV: string;
   SoCongVan: string;
   MaNganh: string;
-  ToHop: ToHopXetTuyen;
+  MaToHop: ToHopXetTuyen;
   DiemXetTuyen: number;
   CCCD: string;
   DiaChi: string;
+  SoDienThoai?: string;
+  Email?: string;
+  DanToc?: string;
+  PhanLoaiSK?: PhanLoaiSucKhoe;
   SucKhoeDat: boolean;
-  SucKhoeMoTa: string;
   LyLichDat: boolean;
-  LyLichMoTa: string;
   CheckedDocIds: string[];
   GhiChu: string;
 }
@@ -307,28 +298,22 @@ function getAllowedCombinationsForMajor(
   db: DatabaseState,
   maNganh: string
 ): ToHopXetTuyen[] {
-  const fromDb = db.NGANH_TOHOP?.filter(
-    (nt) => nt.MaNganh === maNganh && nt.TrangThai === 'HoatDong'
-  ).map((nt) => nt.MaToHop);
+  const fromDb = db.NGANH_TOHOP?.filter((nt) => nt.MaNganh === maNganh).map(
+    (nt) => nt.MaToHop
+  );
   if (fromDb && fromDb.length > 0) return fromDb;
   return VALID_MAJOR_COMBINATIONS[maNganh] ?? ['A00', 'A01'];
 }
 
 function getRequiredDocsList(db: DatabaseState): RequiredDocumentItem[] {
-  const fromDb = db.LOAIGIAYTO?.filter((gt) => gt.BatBuoc)
-    .sort((a, b) => a.ThuTu - b.ThuTu)
-    .map((gt) => ({ id: gt.MaLoaiGT, label: gt.TenLoaiGT }));
+  const fromDb = db.LOAIGIAYTO?.filter((gt) => gt.BatBuoc === 1).map((gt) => ({
+    id: gt.MaLoaiGT,
+    label: gt.TenLoaiGT,
+  }));
   if (fromDb && fromDb.length > 0) return fromDb;
   return REQUIRED_DOCUMENTS;
 }
 
-/**
- * Đánh giá hồ sơ sơ tuyển theo đủ 8 cột Bảng quyết định (CN2.2):
- * C1..C5: Tiếp nhận (HOP_LE / CHO_BO_SUNG / TRA_LAI)
- * C6: Từ chối sai CCCD hoặc CCCD không khớp giới tính / năm sinh
- * C7: Từ chối do trùng CCCD trong cùng đợt tuyển sinh
- * C8: Từ chối sai cặp Ngành–Tổ hợp hoặc thiếu thông tin bắt buộc
- */
 export function evaluateIntakeRules(
   draft: IntakeCandidateDraft,
   db: DatabaseState,
@@ -346,14 +331,14 @@ export function evaluateIntakeRules(
 
   let isDuplicateCccd = false;
   if (cccdCheck.isValidFormat && precomputedCccdHmac) {
-    const bmMap = new Map(db.THISINH_BM.map((b) => [b.MaTS, b.CCCD_Hash]));
+    const bmMap = new Map(db.THISINH_BM.map((b) => [b.MaTS, b.SoCCCD_Bam]));
     const duplicateInDot = db.HOSO.some(
       (h) => h.MaDot === draft.MaDot && bmMap.get(h.MaTS) === precomputedCccdHmac
     );
     if (duplicateInDot || extraBatchCccdHashes.has(precomputedCccdHmac)) {
       isDuplicateCccd = true;
       blockingErrors.push(
-        `Từ chối do trùng CCCD: Trùng thí sinh (CCCD_Hash HMAC-SHA256 đã tồn tại trong đợt tuyển sinh ${draft.MaDot}).`
+        `Từ chối do trùng CCCD: Trùng thí sinh (SoCCCD_Bam HMAC-SHA256 đã tồn tại trong đợt tuyển sinh ${draft.MaDot}).`
       );
     }
   }
@@ -383,9 +368,9 @@ export function evaluateIntakeRules(
   }
 
   const allowedCombos = getAllowedCombinationsForMajor(db, draft.MaNganh);
-  if (!allowedCombos.includes(draft.ToHop)) {
+  if (!allowedCombos.includes(draft.MaToHop)) {
     blockingErrors.push(
-      `Cặp Ngành ${draft.MaNganh} – Tổ hợp ${draft.ToHop} không hợp lệ (chỉ nhận: ${allowedCombos.join(', ')}).`
+      `Cặp Ngành ${draft.MaNganh} – Tổ hợp ${draft.MaToHop} không hợp lệ (chỉ nhận: ${allowedCombos.join(', ')}).`
     );
   }
 
@@ -394,7 +379,6 @@ export function evaluateIntakeRules(
   const missingDocuments = requiredDocs.filter((doc) => !checkedSet.has(doc.id));
 
   if (blockingErrors.length > 0) {
-    // Ưu tiên ánh xạ chính xác vào cột C6 (CCCD), C7 (Trùng CCCD), hoặc C8 (Ngành-Tổ hợp / Dữ liệu)
     let decisionColumn: DecisionColumnId = 'C8';
     if (cccdStructuralInvalid) {
       decisionColumn = 'C6';
@@ -463,7 +447,7 @@ export function evaluateIntakeRules(
       decisionColumn: 'C2',
       decisionLabel: DECISION_TABLE_8_COLUMNS[1].outcomeLabel,
       cccdCheck,
-      summaryReason: `[C2] Tự động chuyển CHO_BO_SUNG do thiếu ${missingDocuments.length} giấy tờ bắt buộc (lập phiếu bổ sung CN2.4 có hạn).`,
+      summaryReason: `[C2] Tự động chuyển CHO_BO_SUNG do thiếu ${missingDocuments.length} giấy tờ bắt buộc (lập PHIEU_BOSUNG có hạn).`,
     };
   }
 
@@ -479,10 +463,6 @@ export function evaluateIntakeRules(
   };
 }
 
-/**
- * Asynchronous intake rules evaluator using real Web Crypto HMAC-SHA256
- * to verify duplicate CCCD in the same admission round (MaDot).
- */
 export async function evaluateIntakeRulesAsync(
   draft: IntakeCandidateDraft,
   db: DatabaseState,
@@ -496,9 +476,6 @@ export async function evaluateIntakeRulesAsync(
   return { ...result, cccdHmacHex };
 }
 
-/**
- * Cộng số ngày vào chuỗi YYYY-MM-DD (UTC thuần để tránh lệch múi giờ).
- */
 export function addDaysIso(isoDate: string, days: number): string {
   const parts = isoDate.split('-').map((p) => Number.parseInt(p, 10));
   if (parts.length !== 3 || parts.some((n) => Number.isNaN(n))) return isoDate;
@@ -522,9 +499,6 @@ export function diffDaysIso(fromIso: string, toIso: string): number {
   return Math.floor((b - a) / 86_400_000);
 }
 
-/**
- * CN2.4: Tính hạn nộp bổ sung giấy tờ (mặc định NgayNhan + HAN_BO_SUNG_GIAY_TO_NGAY từ THAMSO).
- */
 export function computeSupplementDeadline(
   ngayNhan: string,
   daysAllowed: number = 5
@@ -547,9 +521,6 @@ export interface SupplementReminderItem {
   GiayToThieu: string[];
 }
 
-/**
- * CN2.4: Danh sách theo dõi hạn bổ sung hồ sơ CHO_BO_SUNG và cảnh báo khi gần hạn / quá hạn.
- */
 export function evaluateSupplementReminders(
   db: DatabaseState,
   systemDate: string
@@ -569,13 +540,15 @@ export function evaluateSupplementReminders(
     (h) => h.TrangThai === 'CHO_BO_SUNG'
   )
     .map((h) => {
-      const hanBoSung = h.HanBoSung || computeSupplementDeadline(h.NgayNhan, hanBoSungNgay);
+      const phieu = getOpenPhieuBoSung(db, h.MaHS);
+      const hanBoSung =
+        phieu?.HanBoSung || computeSupplementDeadline(h.NgayNhan, hanBoSungNgay);
       const daysLeft = diffDaysIso(systemDate, hanBoSung);
       const mucDo: SupplementUrgency =
         daysLeft < 0 ? 'QUA_HAN' : daysLeft <= nguongNhacNgay ? 'GAN_HAN' : 'TRONG_HAN';
       return {
         MaHS: h.MaHS,
-        HoTen: tsMap.get(h.MaTS)?.HoTen ?? h.MaTS,
+        HoTen: tsMap.get(h.MaTS)?.HoTen ?? String(h.MaTS),
         MaDV: h.MaDV,
         TenDV: dvMap.get(h.MaDV) ?? h.MaDV,
         MaNganh: h.MaNganh,
@@ -583,7 +556,7 @@ export function evaluateSupplementReminders(
         HanBoSung: hanBoSung,
         SoNgayConLai: daysLeft,
         MucDo: mucDo,
-        GiayToThieu: h.GiayToThieu ?? [],
+        GiayToThieu: getHosoMissingDocLabels(db, h.MaHS),
       };
     })
     .sort((a, b) => a.SoNgayConLai - b.SoNgayConLai);
@@ -598,8 +571,8 @@ export function evaluateSupplementReminders(
 }
 
 export function getAllowedNextStatuses(current: TrangThaiHoSo): TrangThaiHoSo[] {
-  return DEFAULT_CHUYEN_TRANGTHAI_HOPLE.filter((t) => t.TrangThaiTu === current).map(
-    (t) => t.TrangThaiDen
+  return DEFAULT_CHUYEN_TRANGTHAI_HOPLE.filter((t) => t.TuTrangThai === current).map(
+    (t) => t.DenTrangThai
   );
 }
 
@@ -608,7 +581,7 @@ export function isValidLifecycleTransition(
   to: TrangThaiHoSo
 ): boolean {
   return DEFAULT_CHUYEN_TRANGTHAI_HOPLE.some(
-    (t) => t.TrangThaiTu === from && t.TrangThaiDen === to
+    (t) => t.TuTrangThai === from && t.DenTrangThai === to
   );
 }
 
@@ -659,7 +632,7 @@ export async function buildSimulatedSignedBatchAsync(
   preset: 'STANDARD_5' | 'DECISION_8_COLS' = 'STANDARD_5'
 ): Promise<SimulatedSignedBatchPackage> {
   const allDocIds = REQUIRED_DOCUMENTS.map((d) => d.id);
-  const vungDefault: VungTuyenSinh = maDV === 'DV_B' ? 'MienNam' : 'MienBac';
+  const maTinhDefault = maDV === 'DV_B' ? 'BD' : maDV === 'DV_C' ? 'HN' : 'HD';
   const suffix = String(batchSeed).padStart(2, '0');
   const dispatchNo = soCongVan.trim() || `128/CV-${maDV}`;
 
@@ -667,194 +640,211 @@ export async function buildSimulatedSignedBatchAsync(
     {
       HoTen: 'Nguyễn Trọng Nghĩa',
       NgaySinh: '2008-03-19',
-      GioiTinh: 'Nam',
-      Vung: vungDefault,
+      GioiTinh: 'M',
+      MaTinh: maTinhDefault,
+      MaKV: 'KV2',
+      LaQuanNhan: 0,
       MaDot: maDot,
       MaDV: maDV,
       SoCongVan: dispatchNo,
       MaNganh: 'CNTT',
-      ToHop: 'A00',
+      MaToHop: 'A00',
       DiemXetTuyen: 27.95,
       CCCD: `00120881${suffix}01`,
       DiaChi: `Số 12 Lê Hồng Phong, địa bàn ${tenDV}`,
+      SoDienThoai: `0987${suffix}0001`,
+      Email: `nghia.nt${suffix}@hvktqs.edu.vn`,
+      DanToc: 'Kinh',
+      PhanLoaiSK: 1,
       SucKhoeDat: true,
-      SucKhoeMoTa: 'Loại 1 — Thị lực 10/10, chiều cao 1m73',
       LyLichDat: true,
-      LyLichMoTa: 'Đủ tiêu chuẩn chính trị theo quy định Bộ Quốc phòng',
       CheckedDocIds: allDocIds,
       GhiChu: `Tiếp nhận theo lô ký số (${dispatchNo})`,
     },
     {
       HoTen: 'Phạm Minh Châu',
       NgaySinh: '2008-07-08',
-      GioiTinh: 'Nu',
-      Vung: vungDefault,
+      GioiTinh: 'F',
+      MaTinh: maTinhDefault,
+      MaKV: 'KV2',
+      LaQuanNhan: 0,
       MaDot: maDot,
       MaDV: maDV,
       SoCongVan: dispatchNo,
       MaNganh: 'ATTT',
-      ToHop: 'A01',
+      MaToHop: 'A01',
       DiemXetTuyen: 28.25,
       CCCD: `00130882${suffix}02`,
       DiaChi: `Phường Quang Trung, địa bàn ${tenDV}`,
+      SoDienThoai: `0987${suffix}0002`,
+      Email: `chau.pm${suffix}@hvktqs.edu.vn`,
+      DanToc: 'Kinh',
+      PhanLoaiSK: 1,
       SucKhoeDat: true,
-      SucKhoeMoTa: 'Loại 1 — Đạt chuẩn nữ quân nhân',
       LyLichDat: true,
-      LyLichMoTa: 'Lý lịch gia đình 3 đời rõ ràng, đạt chuẩn ngành ATTT',
       CheckedDocIds: allDocIds,
       GhiChu: `Tiếp nhận theo lô ký số (${dispatchNo})`,
     },
     {
       HoTen: 'Lê Văn Hoàng',
       NgaySinh: '2008-05-11',
-      GioiTinh: 'Nam',
-      Vung: vungDefault,
+      GioiTinh: 'M',
+      MaTinh: maTinhDefault,
+      MaKV: 'KV2-NT',
+      LaQuanNhan: 0,
       MaDot: maDot,
       MaDV: maDV,
       SoCongVan: dispatchNo,
       MaNganh: 'KTDT',
-      ToHop: 'A00',
+      MaToHop: 'A00',
       DiemXetTuyen: 26.15,
       CCCD: `00120883${suffix}03`,
       DiaChi: `Xã Tân Lập, địa bàn ${tenDV}`,
+      SoDienThoai: `0987${suffix}0003`,
+      DanToc: 'Kinh',
+      PhanLoaiSK: 2,
       SucKhoeDat: true,
-      SucKhoeMoTa: 'Loại 2 — Đạt yêu cầu khối kỹ thuật',
       LyLichDat: true,
-      LyLichMoTa: 'Đã xác minh cấp xã/phường',
-      CheckedDocIds: ['PHIEU_DK', 'SUC_KHOE', 'LY_LICH'],
+      CheckedDocIds: ['GT01', 'GT03', 'GT04'],
       GhiChu: `Thiếu bản sao học bạ THPT công chứng và ảnh 4x6 (${dispatchNo})`,
     },
     {
       HoTen: 'Vũ Quang Huy',
       NgaySinh: '2008-09-24',
-      GioiTinh: 'Nam',
-      Vung: vungDefault,
+      GioiTinh: 'M',
+      MaTinh: maTinhDefault,
+      MaKV: 'KV2',
+      LaQuanNhan: 0,
       MaDot: maDot,
       MaDV: maDV,
       SoCongVan: dispatchNo,
       MaNganh: 'CNTT',
-      ToHop: 'A00',
+      MaToHop: 'A00',
       DiemXetTuyen: 25.4,
       CCCD: `00120884${suffix}04`,
       DiaChi: `Thị trấn Thắng, địa bàn ${tenDV}`,
+      SoDienThoai: `0987${suffix}0004`,
+      DanToc: 'Kinh',
+      PhanLoaiSK: 3,
       SucKhoeDat: false,
-      SucKhoeMoTa: 'Loại 3 — Cận thị 4.0 đi-ốp, vượt giới hạn cho phép',
       LyLichDat: true,
-      LyLichMoTa: 'Bình thường',
       CheckedDocIds: allDocIds,
       GhiChu: `Không đạt tiêu chuẩn sức khỏe sơ tuyển (${dispatchNo})`,
     },
     {
       HoTen: 'Đỗ Hải Đăng',
       NgaySinh: '2008-11-03',
-      GioiTinh: 'Nam',
-      Vung: vungDefault,
+      GioiTinh: 'M',
+      MaTinh: maTinhDefault,
+      MaKV: 'KV2',
+      LaQuanNhan: 0,
       MaDot: maDot,
       MaDV: maDV,
       SoCongVan: dispatchNo,
       MaNganh: 'KTDT',
-      ToHop: 'D01',
+      MaToHop: 'D01',
       DiemXetTuyen: 24.9,
       CCCD: `00120885${suffix}05`,
       DiaChi: `Phường Hòa Bình, địa bàn ${tenDV}`,
+      SoDienThoai: `0987${suffix}0005`,
+      DanToc: 'Kinh',
+      PhanLoaiSK: 1,
       SucKhoeDat: true,
-      SucKhoeMoTa: 'Loại 1 — Đạt chuẩn',
       LyLichDat: true,
-      LyLichMoTa: 'Đủ điều kiện chính trị',
       CheckedDocIds: allDocIds,
       GhiChu: `Sai tổ hợp xét tuyển D01 cho ngành KTDT (${dispatchNo})`,
     },
   ];
 
   const decision8Records: IntakeCandidateDraft[] = [
-    standardRecords[0], // C1: HOP_LE
-    standardRecords[2], // C2: CHO_BO_SUNG
-    standardRecords[3], // C3: TRA_LAI (Sức khỏe)
+    standardRecords[0], // C1
+    standardRecords[2], // C2
+    standardRecords[3], // C3
     {
-      // C4: TRA_LAI (Lý lịch)
       HoTen: 'Trịnh Quốc Toản',
       NgaySinh: '2008-04-12',
-      GioiTinh: 'Nam',
-      Vung: vungDefault,
+      GioiTinh: 'M',
+      MaTinh: maTinhDefault,
+      MaKV: 'KV2',
+      LaQuanNhan: 0,
       MaDot: maDot,
       MaDV: maDV,
       SoCongVan: dispatchNo,
       MaNganh: 'ATTT',
-      ToHop: 'A00',
+      MaToHop: 'A00',
       DiemXetTuyen: 26.8,
       CCCD: `00120886${suffix}06`,
       DiaChi: `Phường Minh Khai, địa bàn ${tenDV}`,
+      PhanLoaiSK: 1,
       SucKhoeDat: true,
-      SucKhoeMoTa: 'Loại 1 — Đạt chuẩn',
       LyLichDat: false,
-      LyLichMoTa: 'Chưa đủ tiêu chuẩn chính trị theo quy định ngành mật mã/ATTT',
       CheckedDocIds: allDocIds,
       GhiChu: `Cột C4 — Không đạt lý lịch chính trị (${dispatchNo})`,
     },
     {
-      // C5: TRA_LAI (Cả Sức khỏe & Lý lịch)
       HoTen: 'Ngô Minh Đức',
       NgaySinh: '2008-06-18',
-      GioiTinh: 'Nam',
-      Vung: vungDefault,
+      GioiTinh: 'M',
+      MaTinh: maTinhDefault,
+      MaKV: 'KV2',
+      LaQuanNhan: 0,
       MaDot: maDot,
       MaDV: maDV,
       SoCongVan: dispatchNo,
       MaNganh: 'CNTT',
-      ToHop: 'A01',
+      MaToHop: 'A01',
       DiemXetTuyen: 24.1,
       CCCD: `00120887${suffix}07`,
       DiaChi: `Xã An Dương, địa bàn ${tenDV}`,
+      PhanLoaiSK: 3,
       SucKhoeDat: false,
-      SucKhoeMoTa: 'Loại 3 — Không đạt tiêu chuẩn thị lực',
       LyLichDat: false,
-      LyLichMoTa: 'Thiếu xác nhận tiêu chuẩn chính trị',
       CheckedDocIds: allDocIds,
       GhiChu: `Cột C5 — Không đạt cả sức khỏe và lý lịch (${dispatchNo})`,
     },
     {
-      // C6: TỪ CHỐI — CCCD không khớp giới tính/năm sinh (Nam sinh 2008 nhưng CCCD ghi 307 = Nữ sinh 2007)
       HoTen: 'Hoàng Việt Anh',
       NgaySinh: '2008-02-20',
-      GioiTinh: 'Nam',
-      Vung: vungDefault,
+      GioiTinh: 'M',
+      MaTinh: maTinhDefault,
+      MaKV: 'KV2',
+      LaQuanNhan: 0,
       MaDot: maDot,
       MaDV: maDV,
       SoCongVan: dispatchNo,
       MaNganh: 'CNTT',
-      ToHop: 'A00',
+      MaToHop: 'A00',
       DiemXetTuyen: 27.1,
       CCCD: `00130788${suffix}08`,
       DiaChi: `Phường Bạch Mai, địa bàn ${tenDV}`,
+      PhanLoaiSK: 1,
       SucKhoeDat: true,
-      SucKhoeMoTa: 'Loại 1 — Đạt chuẩn',
       LyLichDat: true,
-      LyLichMoTa: 'Đạt chuẩn',
       CheckedDocIds: allDocIds,
       GhiChu: `Cột C6 — CCCD (307) không khớp Nam sinh 2008 (${dispatchNo})`,
     },
     {
-      // C7: TỪ CHỐI do trùng CCCD (trùng CCCD 001208014521 của Nguyễn Minh Quân đã có trong DOT2026)
       HoTen: 'Nguyễn Minh Quân (Trùng CCCD)',
       NgaySinh: '2008-03-14',
-      GioiTinh: 'Nam',
-      Vung: vungDefault,
+      GioiTinh: 'M',
+      MaTinh: maTinhDefault,
+      MaKV: 'KV3',
+      LaQuanNhan: 0,
       MaDot: maDot,
       MaDV: maDV,
       SoCongVan: dispatchNo,
       MaNganh: 'CNTT',
-      ToHop: 'A00',
+      MaToHop: 'A00',
       DiemXetTuyen: 28.45,
       CCCD: '001208014521',
       DiaChi: `Số 18 Hoàng Quốc Việt, địa bàn ${tenDV}`,
+      PhanLoaiSK: 1,
       SucKhoeDat: true,
-      SucKhoeMoTa: 'Loại 1 — Đạt chuẩn',
       LyLichDat: true,
-      LyLichMoTa: 'Đạt chuẩn',
       CheckedDocIds: allDocIds,
       GhiChu: `Cột C7 — Từ chối do trùng CCCD đã tiếp nhận trong đợt (${dispatchNo})`,
     },
-    standardRecords[4], // C8: TỪ CHỐI — Sai cặp Ngành KTDT – Tổ hợp D01
+    standardRecords[4], // C8
   ];
 
   const records = preset === 'DECISION_8_COLS' ? decision8Records : standardRecords;
@@ -874,3 +864,109 @@ export async function buildSimulatedSignedBatchAsync(
     records,
   };
 }
+
+export function validateCandidateIntake(params: {
+  hoTen: string;
+  ngaySinh: string;
+  gioiTinh: GioiTinh;
+  soCCCD: string;
+  maDot: string;
+  maNganh: string;
+  maToHop: ToHopXetTuyen;
+  db: DatabaseState;
+  cccdHash: string;
+}): {
+  ok: boolean;
+  errors: string[];
+  age: { isValid: boolean; years: number };
+  cccdCheck: CccdStructureValidation;
+} {
+  const errors: string[] = [];
+  if (!params.hoTen.trim() || params.hoTen.trim().length < 3) {
+    errors.push('Thiếu họ và tên thí sinh (tối thiểu 3 ký tự).');
+  }
+  const cccdCheck = validateCccdStructure(params.soCCCD, params.gioiTinh, params.ngaySinh);
+  if (!cccdCheck.isValidFormat || !cccdCheck.genderMatches || !cccdCheck.birthYearMatches) {
+    errors.push(...cccdCheck.errors);
+  }
+  const bmMap = new Map(params.db.THISINH_BM.map((b) => [b.MaTS, b.SoCCCD_Bam]));
+  const duplicateInDot = params.db.HOSO.some(
+    (h) => h.MaDot === params.maDot && bmMap.get(h.MaTS) === params.cccdHash
+  );
+  if (duplicateInDot) {
+    errors.push(
+      `Trùng CCCD (SoCCCD_Bam) đã tồn tại trong đợt tuyển sinh ${params.maDot}.`
+    );
+  }
+  const allowedCombos = getAllowedCombinationsForMajor(params.db, params.maNganh);
+  if (!allowedCombos.includes(params.maToHop)) {
+    errors.push(
+      `Tổ hợp ${params.maToHop} không hợp lệ với ngành ${params.maNganh} (chỉ nhận: ${allowedCombos.join(', ')}).`
+    );
+  }
+  const dot = params.db.DOTTS.find((d) => d.MaDot === params.maDot);
+  const targetYear = dot?.NamTS ?? 2026;
+  const birthYear = Number.parseInt(params.ngaySinh.slice(0, 4), 10);
+  const years = Number.isFinite(birthYear) ? targetYear - birthYear : 18;
+  const isValidAge = years >= 17 && years <= 23;
+
+  return {
+    ok: errors.length === 0,
+    errors,
+    age: { isValid: isValidAge, years },
+    cccdCheck,
+  };
+}
+
+export function evaluatePreliminaryDecisionTable(params: {
+  duGiayToBatBuoc: boolean;
+  lyLichDat: boolean;
+  sucKhoeDat: boolean;
+  tuoiHopLe: boolean;
+}): {
+  targetStatus: Extract<TrangThaiHoSo, 'HOP_LE' | 'CHO_BO_SUNG' | 'TRA_LAI'>;
+  columnId: DecisionColumnId;
+  explanation: string;
+} {
+  if (!params.tuoiHopLe) {
+    return {
+      targetStatus: 'TRA_LAI',
+      columnId: 'C5',
+      explanation: '[C5] Tự động trả lại do độ tuổi không phù hợp quy định tuyển sinh quân sự.',
+    };
+  }
+  if (!params.sucKhoeDat && !params.lyLichDat) {
+    return {
+      targetStatus: 'TRA_LAI',
+      columnId: 'C5',
+      explanation: '[C5] Tự động chuyển TRA_LAI do không đạt cả sức khỏe và lý lịch chính trị.',
+    };
+  }
+  if (!params.sucKhoeDat) {
+    return {
+      targetStatus: 'TRA_LAI',
+      columnId: 'C3',
+      explanation: '[C3] Tự động chuyển TRA_LAI do không đạt tiêu chuẩn sức khỏe sơ tuyển.',
+    };
+  }
+  if (!params.lyLichDat) {
+    return {
+      targetStatus: 'TRA_LAI',
+      columnId: 'C4',
+      explanation: '[C4] Tự động chuyển TRA_LAI do không đạt tiêu chuẩn lý lịch chính trị.',
+    };
+  }
+  if (!params.duGiayToBatBuoc) {
+    return {
+      targetStatus: 'CHO_BO_SUNG',
+      columnId: 'C2',
+      explanation: '[C2] Tự động chuyển CHO_BO_SUNG do thiếu giấy tờ bắt buộc (lập PHIEU_BOSUNG).',
+    };
+  }
+  return {
+    targetStatus: 'HOP_LE',
+    columnId: 'C1',
+    explanation: '[C1] Đủ điều kiện sơ tuyển và đủ giấy tờ bắt buộc → HOP_LE.',
+  };
+}
+

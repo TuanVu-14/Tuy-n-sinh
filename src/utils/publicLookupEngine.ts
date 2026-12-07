@@ -1,23 +1,25 @@
-import type { DatabaseState, TrangThaiHoSo } from '../types/schema';
+import type {
+  DatabaseState,
+  GioiTinh,
+  KQ_CONGBO,
+  TrangThaiHoSo,
+  VungTuyenSinh,
+} from '../types/schema';
+import { buildDiemXetTuyenMap, getCandidateVung } from './schemaHelpers';
 
-/**
- * Bản chiếu công khai KQ_CONGBO — CHỈ ĐỌC, tuyệt đối KHÔNG chứa dữ liệu mật
- * (không có DiaChi_Enc, SucKhoe_Enc, LyLich_Enc, CCCD gốc hay CCCD_Hash).
- */
 export interface PublicPublishedResult {
   MaHS: string;
   MaDot: string;
   HoTenChe: string;
-  CCCD_Masked: string;
   NamSinh: string;
-  GioiTinh: 'Nam' | 'Nu';
-  MaVung: 'MienBac' | 'MienNam';
+  GioiTinh: GioiTinh;
+  MaVung: VungTuyenSinh;
   MaNganh: string;
   TenNganh: string;
-  ToHop: string;
+  MaToHop: string;
   DiemXetTuyen: number;
   DiemChuanNhom: number | null;
-  KetQuaCongBo: 'TRUNG_TUYEN' | 'DU_BI' | 'KHONG_TRUNG_TUYEN';
+  KetQuaCongBo: KQ_CONGBO['KetQua'];
   TrangThaiChiTiet: string;
   SoQuyetDinh: string;
   NgayCongBo: string;
@@ -32,10 +34,6 @@ export const PUBLIC_PUBLISHED_STATUSES: TrangThaiHoSo[] = [
   'KHONG_NHAP_HOC',
 ];
 
-/**
- * Che một phần họ tên tiếng Việt nhằm bảo vệ dữ liệu cá nhân trên Cổng tra cứu công khai.
- * Ví dụ: "Nguyễn Minh Quân" -> "Ng*** M*** Q***"
- */
 export function maskVietnameseName(fullName: string): string {
   const trimmed = fullName.trim().replace(/\s+/g, ' ');
   if (!trimmed) return '***';
@@ -52,55 +50,85 @@ export function maskVietnameseName(fullName: string): string {
     .join(' ');
 }
 
-/**
- * Sinh bản chiếu công khai KQ_CONGBO chỉ đọc từ dữ liệu đã có kết quả xét tuyển.
- * Chỉ xuất thông tin tối thiểu được phép công bố, không bao giờ đọc THISINH_BM.
- */
-export function buildKqCongBoProjection(
+export function buildKqCongBoRows(
   db: DatabaseState,
   maDot?: string
-): PublicPublishedResult[] {
+): KQ_CONGBO[] {
   const tsMap = new Map(db.THISINH_CB.map((t) => [t.MaTS, t]));
-  const maskedCccdMap = new Map(db.THISINH_BM.map((b) => [b.MaTS, b.CCCD_Masked]));
-  const nganhMap = new Map(db.NGANH.map((n) => [n.MaNganh, n.TenNganh]));
-  const approvedCutoffs = db.DIEMCHUAN.filter((dc) => dc.TrangThai === 'DA_DUYET');
-  const allCutoffs = db.DIEMCHUAN;
-
-  const publishedRows: PublicPublishedResult[] = [];
+  const rows: KQ_CONGBO[] = [];
 
   for (const hs of db.HOSO) {
     if (maDot && hs.MaDot !== maDot) continue;
     if (!PUBLIC_PUBLISHED_STATUSES.includes(hs.TrangThai)) continue;
-
     const ts = tsMap.get(hs.MaTS);
     if (!ts) continue;
 
-    const cutoff =
-      approvedCutoffs.find(
-        (dc) =>
-          dc.MaDot === hs.MaDot &&
-          dc.MaNganh === hs.MaNganh &&
-          dc.MaVung === ts.Vung &&
-          dc.GioiTinh === ts.GioiTinh
-      ) ??
-      allCutoffs.find(
-        (dc) =>
-          dc.MaDot === hs.MaDot &&
-          dc.MaNganh === hs.MaNganh &&
-          dc.MaVung === ts.Vung &&
-          dc.GioiTinh === ts.GioiTinh
-      );
-
-    let ketQuaCongBo: PublicPublishedResult['KetQuaCongBo'] = 'KHONG_TRUNG_TUYEN';
-    let trangThaiChiTiet = 'Không trúng tuyển đợt chính';
-
+    let ketQua: KQ_CONGBO['KetQua'] = 'KHONG_TRUNG_TUYEN';
     if (
       hs.TrangThai === 'TRUNG_TUYEN' ||
       hs.TrangThai === 'CHO_PHUC_TRA' ||
       hs.TrangThai === 'DA_NHAP_HOC' ||
       hs.TrangThai === 'KHONG_NHAP_HOC'
     ) {
-      ketQuaCongBo = 'TRUNG_TUYEN';
+      ketQua = 'TRUNG_TUYEN';
+    } else if (hs.TrangThai === 'DU_BI') {
+      ketQua = 'DU_BI';
+    }
+
+    rows.push({
+      MaHS: hs.MaHS,
+      HoTenChe: maskVietnameseName(ts.HoTen),
+      KetQua: ketQua,
+    });
+  }
+
+  return rows.sort((a, b) => a.MaHS.localeCompare(b.MaHS));
+}
+
+export function buildKqCongBoProjection(
+  db: DatabaseState,
+  maDot?: string
+): PublicPublishedResult[] {
+  const sourceRows =
+    db.KQ_CONGBO && db.KQ_CONGBO.length > 0
+      ? db.KQ_CONGBO
+      : buildKqCongBoRows(db, maDot);
+
+  const hsMap = new Map(db.HOSO.map((h) => [h.MaHS, h]));
+  const tsMap = new Map(db.THISINH_CB.map((t) => [t.MaTS, t]));
+  const nganhMap = new Map(db.NGANH.map((n) => [n.MaNganh, n.TenNganh]));
+  const dxtMap = buildDiemXetTuyenMap(db.NGUYENVONG);
+  const approvedCutoffs = db.DIEMCHUAN.filter((dc) => dc.TrangThai === 'DA_DUYET');
+  const allCutoffs = db.DIEMCHUAN;
+
+  const publishedRows: PublicPublishedResult[] = [];
+
+  for (const pub of sourceRows) {
+    const hs = hsMap.get(pub.MaHS);
+    if (!hs) continue;
+    if (maDot && hs.MaDot !== maDot) continue;
+    const ts = tsMap.get(hs.MaTS);
+    if (!ts) continue;
+
+    const maVung = getCandidateVung(db.TINH, ts.MaTinh);
+    const cutoff =
+      approvedCutoffs.find(
+        (dc) =>
+          dc.MaDot === hs.MaDot &&
+          dc.MaNganh === hs.MaNganh &&
+          dc.MaVung === maVung &&
+          dc.GioiTinh === ts.GioiTinh
+      ) ??
+      allCutoffs.find(
+        (dc) =>
+          dc.MaDot === hs.MaDot &&
+          dc.MaNganh === hs.MaNganh &&
+          dc.MaVung === maVung &&
+          dc.GioiTinh === ts.GioiTinh
+      );
+
+    let trangThaiChiTiet = 'Không trúng tuyển đợt chính';
+    if (pub.KetQua === 'TRUNG_TUYEN') {
       if (hs.TrangThai === 'DA_NHAP_HOC') {
         trangThaiChiTiet = 'Trúng tuyển — Đã hoàn tất nhập học';
       } else if (hs.TrangThai === 'CHO_PHUC_TRA') {
@@ -110,40 +138,36 @@ export function buildKqCongBoProjection(
       } else {
         trangThaiChiTiet = 'Trúng tuyển chính thức — Chờ nhập học';
       }
-    } else if (hs.TrangThai === 'DU_BI') {
-      ketQuaCongBo = 'DU_BI';
+    } else if (pub.KetQua === 'DU_BI') {
       trangThaiChiTiet = 'Danh sách dự bị (chờ xét gọi bổ sung)';
     }
 
     const birthYear = ts.NgaySinh ? ts.NgaySinh.slice(0, 4) : '----';
 
     publishedRows.push({
-      MaHS: hs.MaHS,
+      MaHS: pub.MaHS,
       MaDot: hs.MaDot,
-      HoTenChe: maskVietnameseName(ts.HoTen),
-      CCCD_Masked: maskedCccdMap.get(hs.MaTS) ?? '********0000',
+      HoTenChe: pub.HoTenChe,
       NamSinh: birthYear,
       GioiTinh: ts.GioiTinh,
-      MaVung: ts.Vung,
+      MaVung: maVung,
       MaNganh: hs.MaNganh,
       TenNganh: nganhMap.get(hs.MaNganh) ?? hs.MaNganh,
-      ToHop: hs.ToHop,
-      DiemXetTuyen: hs.DiemXetTuyen,
-      DiemChuanNhom: cutoff ? cutoff.DiemChuan : null,
-      KetQuaCongBo: ketQuaCongBo,
+      MaToHop: hs.MaToHop,
+      DiemXetTuyen: dxtMap.get(hs.MaHS) ?? 0,
+      DiemChuanNhom: cutoff ? cutoff.Diem : null,
+      KetQuaCongBo: pub.KetQua,
       TrangThaiChiTiet: trangThaiChiTiet,
-      SoQuyetDinh: cutoff?.TrangThai === 'DA_DUYET' ? 'QĐ-186/HĐTS-BQP' : 'TB-09/HĐTS-HVKTQS',
-      NgayCongBo: cutoff?.NgaySua?.slice(0, 10) ?? '2026-08-22',
+      SoQuyetDinh:
+        cutoff?.SoQD ||
+        (cutoff?.TrangThai === 'DA_DUYET' ? 'QĐ-186/HĐTS-BQP' : 'TB-09/HĐTS-HVKTQS'),
+      NgayCongBo: (cutoff?.NgaySua ?? cutoff?.NgayTao)?.slice(0, 10) ?? '2026-08-22',
     });
   }
 
   return publishedRows.sort((a, b) => a.MaHS.localeCompare(b.MaHS));
 }
 
-/**
- * Tra cứu trên bản chiếu công khai KQ_CONGBO theo Mã hồ sơ (chính xác)
- * hoặc 4 số cuối CCCD (kèm tùy chọn năm sinh).
- */
 export function lookupPublicResult(
   kqCongBo: PublicPublishedResult[],
   query: string,
@@ -154,20 +178,16 @@ export function lookupPublicResult(
   const year = birthYearFilter?.trim() ?? '';
 
   return kqCongBo.filter((row) => {
-    const matchMaHS = row.MaHS.toUpperCase() === q || row.MaHS.toUpperCase().includes(q);
-    const last4 = row.CCCD_Masked.slice(-4);
-    const matchLast4 = /^\d{4}$/.test(q) && last4 === q;
+    const matchMaHS =
+      row.MaHS.toUpperCase() === q || row.MaHS.toUpperCase().includes(q);
+    const matchMaskedName = row.HoTenChe.toUpperCase().includes(q);
     const matchYear = !year || row.NamSinh === year;
-    return (matchMaHS || matchLast4) && matchYear;
+    return (matchMaHS || matchMaskedName) && matchYear;
   });
 }
 
-// ============================================================================
-// Giới hạn tần suất tra cứu công khai (Rate Limiting chống dò quét)
-// ============================================================================
-
 export const PUBLIC_LOOKUP_MAX_REQUESTS = 5;
-export const PUBLIC_LOOKUP_WINDOW_MS = 60 * 1000; // 60 giây
+export const PUBLIC_LOOKUP_WINDOW_MS = 60 * 1000;
 
 export interface RateLimitCheckResult {
   allowed: boolean;
@@ -187,7 +207,10 @@ export function checkAndConsumeLookupQuota(
   const active = existingTimestamps.filter((ts) => nowMs - ts < windowMs);
   if (active.length >= maxRequests) {
     const oldest = active[0];
-    const retryAfterSeconds = Math.max(1, Math.ceil((oldest + windowMs - nowMs) / 1000));
+    const retryAfterSeconds = Math.max(
+      1,
+      Math.ceil((oldest + windowMs - nowMs) / 1000)
+    );
     return {
       allowed: false,
       remaining: 0,

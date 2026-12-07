@@ -41,7 +41,7 @@ export function WallboardOverlay({
   const [chainStatus, setChainStatus] = useState<{
     checked: boolean;
     valid: boolean;
-    brokenAtMaNK: string | null;
+    brokenAtMaNK: number | null;
   }>({ checked: false, valid: true, brokenAtMaNK: null });
 
   // Live 1-second clock & 5-second auto-refresh check

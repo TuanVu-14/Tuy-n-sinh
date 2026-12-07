@@ -1,50 +1,109 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import type { ReceivedApplicationSummary } from '../../hooks/useAdmissionStore';
-import type { DatabaseState, NGUOIDUNG, TrangThaiHoSo } from '../../types/schema';
-import type { IntakeCandidateDraft } from '../../utils/intakeValidation';
 import type {
-  RunIsrVerificationError,
-  RunIsrVerificationOptions,
-  RunIsrVerificationResult,
+  DatabaseState,
+  GioiTinh,
+  NGUOIDUNG,
+  ToHopXetTuyen,
+  TrangThaiHoSo,
+} from '../../types/schema';
+import type {
+  RunIsrReconError,
+  RunIsrReconOptions,
+  RunIsrReconResult,
 } from '../../utils/isrEngine';
-import { type RolePermissions, filterHosoByRoleScope } from '../../utils/rbac';
+import { type RolePermissionSet, filterHosoByRoleScope } from '../../utils/rbac';
 import { PageHeader, TabBar } from '../ui/AdminUi';
 import { TheoDoiHoSoView } from './hoso/TheoDoiHoSoView';
 import { TiepNhanHoSoView } from './hoso/TiepNhanHoSoView';
 
+export interface SingleIntakeInput {
+  MaDot: string;
+  MaDV: string;
+  SoCongVan: string;
+  HoTen: string;
+  NgaySinh: string;
+  GioiTinh: GioiTinh;
+  SoCCCD: string;
+  MaTinh: string;
+  MaKV: string;
+  MaDT?: string;
+  DiaChi: string;
+  SoDienThoai: string;
+  Email?: string;
+  MaNganh: string;
+  MaToHop: ToHopXetTuyen;
+  KQLyLich: 'DAT' | 'KHONG_DAT';
+  PhanLoaiSK: number;
+  KQSucKhoe: 'DAT' | 'KHONG_DAT';
+  DiemMon1: number;
+  DiemMon2: number;
+  DiemMon3: number;
+  GiayToCoSan: string[];
+  GhiChu?: string;
+}
+
+export interface BatchIntakeRowInput {
+  HoTen: string;
+  NgaySinh: string;
+  GioiTinh: GioiTinh;
+  SoCCCD: string;
+  MaTinh: string;
+  MaKV: string;
+  MaDT?: string;
+  MaNganh: string;
+  MaToHop: ToHopXetTuyen;
+  KQLyLich: 'DAT' | 'KHONG_DAT';
+  PhanLoaiSK: number;
+  KQSucKhoe: 'DAT' | 'KHONG_DAT';
+  DiemMon1: number;
+  DiemMon2: number;
+  DiemMon3: number;
+  DuGiayTo: boolean;
+}
+
 interface HoSoModuleProps {
   db: DatabaseState;
-  permissions: RolePermissions;
+  permissions: RolePermissionSet;
   currentUser: NGUOIDUNG;
   systemDate: string;
+  maskedCccdMap: Record<number, string>;
   requestedSubTab?: string | null;
   onSubTabChange?: (sub: string) => void;
   onReceiveSingle: (
-    draft: IntakeCandidateDraft
-  ) => Promise<{ ok: boolean; error?: string; received?: ReceivedApplicationSummary }>;
+    input: SingleIntakeInput
+  ) => Promise<{ ok: true; summary: ReceivedApplicationSummary } | { ok: false; error: string }>;
   onReceiveBatch: (
-    drafts: IntakeCandidateDraft[],
-    batchFileName: string,
-    declaredDispatchCount?: number
-  ) => Promise<ReceivedApplicationSummary[]>;
+    maDot: string,
+    maDV: string,
+    soCongVan: string,
+    rows: BatchIntakeRowInput[]
+  ) => Promise<{
+    accepted: ReceivedApplicationSummary[];
+    rejected: Array<{ row: number; reason: string }>;
+  }>;
   onUpdateStatus: (
     maHS: string,
     nextStatus: TrangThaiHoSo,
     ghiChu: string,
-    updatedScore?: number
-  ) => Promise<boolean>;
+    options?: { hanBoSung?: string; skipLockCheck?: boolean }
+  ) => Promise<{ ok: boolean; error?: string }>;
   onCancelApplication: (
     maHS: string,
     lyDo: string
-  ) => Promise<{ ok: true } | { ok: false; error: string }>;
+  ) => Promise<{ ok: boolean; error?: string }>;
   onResolveYeuCau: (
-    maYC: string,
+    maYC: number,
     decision: 'DA_DUYET' | 'TU_CHOI'
-  ) => Promise<{ ok: true } | { ok: false; error: string }>;
+  ) => Promise<{ ok: boolean; error?: string }>;
   onVerifyIsrApplication: (
     maHS: string,
-    options?: RunIsrVerificationOptions
-  ) => Promise<RunIsrVerificationResult | RunIsrVerificationError>;
+    options?: RunIsrReconOptions
+  ) => Promise<RunIsrReconResult | RunIsrReconError>;
+  onClearDangXacMinh: (
+    maHS: string,
+    lyDo: string
+  ) => Promise<boolean>;
 }
 
 type HoSoSubScreen = 'TIEP_NHAN' | 'THEO_DOI';
@@ -54,6 +113,7 @@ export function HoSoModule({
   permissions,
   currentUser,
   systemDate,
+  maskedCccdMap,
   requestedSubTab,
   onSubTabChange,
   onReceiveSingle,
@@ -62,6 +122,7 @@ export function HoSoModule({
   onCancelApplication,
   onResolveYeuCau,
   onVerifyIsrApplication,
+  onClearDangXacMinh,
 }: HoSoModuleProps) {
   const [subScreen, setSubScreen] = useState<HoSoSubScreen>(
     requestedSubTab === 'theo_doi'
@@ -124,11 +185,13 @@ export function HoSoModule({
           permissions={permissions}
           currentUser={currentUser}
           systemDate={systemDate}
+          maskedCccdMap={maskedCccdMap}
           initialSelectedMaHS={focusMaHS}
           onUpdateStatus={onUpdateStatus}
           onCancelApplication={onCancelApplication}
           onResolveYeuCau={onResolveYeuCau}
           onVerifyIsrApplication={onVerifyIsrApplication}
+          onClearDangXacMinh={onClearDangXacMinh}
         />
       )}
     </div>

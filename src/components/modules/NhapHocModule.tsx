@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Check,
   Printer,
   QrCode,
@@ -9,8 +10,11 @@ import {
 } from 'lucide-react';
 import type {
   DatabaseState,
-  KetQuaKiemTra,
+  KetQuaDatKhong,
+  KetQuaDoiChieu,
   NGUOIDUNG,
+  NHAPHOC,
+  OfflineNhapHocPayload,
   OfflineSyncOperation,
   SupplementalCallRequest,
   TrangThaiHoSo,
@@ -18,16 +22,27 @@ import type {
 } from '../../types/schema';
 import {
   HE_TIEU_DOAN_LIST,
-  LABELS_KETQUA_KIEMTRA,
+  LABELS_KETQUA_DATKHONG,
+  LABELS_KETQUA_DOICHIEU,
   defaultHeTieuDoanForMajor,
 } from '../../types/schema';
 import { parseAndLookupQrCode } from '../../utils/qrLookup';
-import type { RolePermissions } from '../../utils/rbac';
+import {
+  canViewPhanLoaiSK,
+  formatDangXacMinhForRole,
+  type RolePermissionSet,
+} from '../../utils/rbac';
 import type {
-  RunIsrVerificationError,
-  RunIsrVerificationOptions,
-  RunIsrVerificationResult,
+  RunIsrReconError,
+  RunIsrReconOptions,
+  RunIsrReconResult,
 } from '../../utils/isrEngine';
+import {
+  buildDiemXetTuyenMap,
+  getCandidateVung,
+  getDonViQlhvName,
+  getHosoBanGiao,
+} from '../../utils/schemaHelpers';
 import { IsrVerifyModal } from '../isr/IsrVerifyModal';
 import {
   EmptyTableRow,
@@ -44,8 +59,9 @@ import { OfflineSyncPanel } from './nhaphoc/OfflineSyncPanel';
 interface NhapHocModuleProps {
   db: DatabaseState;
   currentUser: NGUOIDUNG;
-  permissions: RolePermissions;
+  permissions: RolePermissionSet;
   systemDate: string;
+  maskedCccdMap: Record<number, string>;
   supplementalRequests: SupplementalCallRequest[];
   isOfflineMode: boolean;
   offlineQueue: OfflineSyncOperation[];
@@ -64,15 +80,8 @@ interface NhapHocModuleProps {
   onSimulateUnsyncedOver24h: () => void;
   onUpdateNhapHoc: (
     maHS: string,
-    payload: {
-      NgayDen: string;
-      KetQuaHoSoGoc: KetQuaKiemTra;
-      KetQuaThamTra: KetQuaKiemTra;
-      KetQuaPhucTra: KetQuaKiemTra;
-      isNoShow?: boolean;
-      ghiChu?: string;
-    }
-  ) => Promise<void>;
+    payload: OfflineNhapHocPayload
+  ) => Promise<{ ok: boolean; error?: string }>;
   onCreateSupplementalCall: (
     maDot: string,
     maHSList: string[],
@@ -82,22 +91,37 @@ interface NhapHocModuleProps {
     maDeXuat: string,
     secondSignerCredentials?: { username: string; password: string }
   ) => Promise<{ ok: boolean; error?: string }>;
-  onUpdateHeTieuDoan: (maHS: string, heTieuDoan: string) => Promise<void>;
+  onUpdateHeTieuDoan: (maHS: string, donViNhan: string) => Promise<boolean>;
   onVerifyIsrApplication: (
     maHS: string,
-    options?: RunIsrVerificationOptions
-  ) => Promise<RunIsrVerificationResult | RunIsrVerificationError>;
+    options?: RunIsrReconOptions
+  ) => Promise<RunIsrReconResult | RunIsrReconError>;
 }
 
 type NhapHocTab = 'TIEP_NHAN' | 'BAN_GIAO';
 
 const PAGE_SIZE = 50;
 
-function checkBadgeClass(val: KetQuaKiemTra): string {
-  if (val === 'Dat') return 'bg-[#DCFCE7] text-[#166534]';
-  if (val === 'KhongDat') return 'bg-[#FEE2E2] text-[#B91C1C]';
-  if (val === 'CanBoSung') return 'bg-[#FEF9C3] text-[#854D0E]';
+function doiChieuBadgeClass(val?: KetQuaDoiChieu | null): string {
+  if (val === 'DAT') return 'bg-[#DCFCE7] text-[#166534]';
+  if (val === 'THIEU') return 'bg-[#FEF9C3] text-[#854D0E]';
   return 'bg-[#F3F4F6] text-[#4B5563]';
+}
+
+function datKhongBadgeClass(val?: KetQuaDatKhong | null): string {
+  if (val === 'DAT') return 'bg-[#DCFCE7] text-[#166534]';
+  if (val === 'KHONG_DAT') return 'bg-[#FEE2E2] text-[#B91C1C]';
+  return 'bg-[#F3F4F6] text-[#4B5563]';
+}
+
+function resolveUnitLabel(rawValue: string | undefined, maNganh: string): string {
+  if (rawValue) {
+    const byCode = HE_TIEU_DOAN_LIST.find((u) => u.code === rawValue || u.label === rawValue);
+    if (byCode) return byCode.label;
+    return rawValue;
+  }
+  const defCode = defaultHeTieuDoanForMajor(maNganh);
+  return HE_TIEU_DOAN_LIST.find((u) => u.code === defCode)?.label ?? HE_TIEU_DOAN_LIST[0].label;
 }
 
 export function NhapHocModule({
@@ -105,6 +129,7 @@ export function NhapHocModule({
   currentUser,
   permissions,
   systemDate,
+  maskedCccdMap,
   isOfflineMode,
   offlineQueue,
   unsynced24hStatus,
@@ -130,6 +155,8 @@ export function NhapHocModule({
   const [selectedMaHS, setSelectedMaHS] = useState<string | null>(null);
   const [showOfflinePanel, setShowOfflinePanel] = useState(false);
   const [qrInput, setQrInput] = useState('');
+  const [lyDoInput, setLyDoInput] = useState('');
+  const [actionError, setActionError] = useState<string | null>(null);
   const [printNoticeMaHS, setPrintNoticeMaHS] = useState<string | null>(null);
   const [isrVerifyMaHS, setIsrVerifyMaHS] = useState<string | null>(null);
 
@@ -154,6 +181,7 @@ export function NhapHocModule({
   const nganhMap = useMemo(() => new Map(db.NGANH.map((n) => [n.MaNganh, n.TenNganh])), [db.NGANH]);
   const dvMap = useMemo(() => new Map(db.DONVI_ST.map((d) => [d.MaDV, d.TenDV])), [db.DONVI_ST]);
   const nhMap = useMemo(() => new Map(db.NHAPHOC.map((n) => [n.MaHS, n])), [db.NHAPHOC]);
+  const diemXtMap = useMemo(() => buildDiemXetTuyenMap(db.NGUYENVONG), [db.NGUYENVONG]);
 
   const combinedRows = useMemo(() => {
     const keys = new Set<string>(db.NHAPHOC.map((n) => n.MaHS));
@@ -173,31 +201,33 @@ export function NhapHocModule({
         if (!hs) return null;
         const ts = tsCbMap.get(hs.MaTS);
         const bm = tsBmMap.get(hs.MaTS);
-        const nh = nhMap.get(maHS) ?? {
+        const nh: NHAPHOC = nhMap.get(maHS) ?? {
           MaHS: maHS,
           NgayDen: '',
-          KetQuaHoSoGoc: 'ChuaKiemTra' as KetQuaKiemTra,
-          KetQuaThamTra: 'ChuaKiemTra' as KetQuaKiemTra,
-          KetQuaPhucTra: 'ChuaKiemTra' as KetQuaKiemTra,
           TrangThai: 'ChoDen' as TrangThaiNhapHoc,
-          HeTieuDoan: defaultHeTieuDoanForMajor(hs.MaNganh),
-          NguoiTao: '',
+          PhienBan: 1,
+          NguoiTao: 0,
           NgayTao: '',
-          NguoiSua: '',
-          NgaySua: '',
           MaKiemTra: '',
         };
-        return { hs, ts, bm, nh };
+        const bg = getHosoBanGiao(db, maHS);
+        const donViNhan = resolveUnitLabel(
+          bg ? getDonViQlhvName(db.DONVI_QLHV, bg.MaDVQL) : undefined,
+          hs.MaNganh
+        );
+        const diemXetTuyen = diemXtMap.get(hs.MaHS) ?? 0;
+        const cccdMasked = maskedCccdMap[hs.MaTS] ?? '************';
+        return { hs, ts, bm, nh, donViNhan, diemXetTuyen, cccdMasked };
       })
       .filter((x): x is NonNullable<typeof x> => x !== null);
-  }, [db.HOSO, db.NHAPHOC, hosoMap, nhMap, tsBmMap, tsCbMap]);
+  }, [db, diemXtMap, hosoMap, maskedCccdMap, nhMap, tsBmMap, tsCbMap]);
 
   const filteredRows = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return combinedRows.filter(({ hs, ts, bm }) => {
+    return combinedRows.filter(({ hs, ts, cccdMasked }) => {
       if (statusFilter !== 'ALL' && hs.TrangThai !== statusFilter) return false;
       if (q) {
-        const hay = `${hs.MaHS} ${ts?.HoTen ?? ''} ${bm?.CCCD_Masked ?? ''} ${hs.MaNganh}`.toLowerCase();
+        const hay = `${hs.MaHS} ${ts?.HoTen ?? ''} ${cccdMasked} ${hs.MaNganh}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -219,15 +249,20 @@ export function NhapHocModule({
     [combinedRows, filteredRows, selectedMaHS]
   );
 
+  useEffect(() => {
+    setLyDoInput(activeItem?.nh.LyDo ?? '');
+    setActionError(null);
+  }, [activeItem?.hs.MaHS, activeItem?.nh.LyDo]);
+
   const totalPages = Math.max(1, Math.ceil(filteredRows.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
   const pageRows = filteredRows.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
 
   const enrolledRows = useMemo(
     () =>
-      combinedRows.filter(({ hs, nh }) => {
+      combinedRows.filter(({ hs, donViNhan }) => {
         if (hs.TrangThai !== 'DA_NHAP_HOC') return false;
-        if (unitFilter !== 'ALL' && (nh.HeTieuDoan ?? '') !== unitFilter) return false;
+        if (unitFilter !== 'ALL' && donViNhan !== unitFilter) return false;
         return true;
       }),
     [combinedRows, unitFilter]
@@ -243,18 +278,17 @@ export function NhapHocModule({
     enrolledRows.length > 0 &&
     enrolledRows.every((r) => selectedHandoverIds.includes(r.hs.MaHS));
 
-  const handleQuickBoardDecision = async (
-    field: 'KetQuaHoSoGoc' | 'KetQuaThamTra' | 'KetQuaPhucTra',
-    value: KetQuaKiemTra
-  ) => {
+  const submitBoardDecision = async (patch: OfflineNhapHocPayload) => {
     if (!activeItem) return;
-    await onUpdateNhapHoc(activeItem.hs.MaHS, {
+    setActionError(null);
+    const res = await onUpdateNhapHoc(activeItem.hs.MaHS, {
       NgayDen: activeItem.nh.NgayDen || systemDate,
-      KetQuaHoSoGoc: field === 'KetQuaHoSoGoc' ? value : activeItem.nh.KetQuaHoSoGoc,
-      KetQuaThamTra: field === 'KetQuaThamTra' ? value : activeItem.nh.KetQuaThamTra,
-      KetQuaPhucTra: field === 'KetQuaPhucTra' ? value : activeItem.nh.KetQuaPhucTra,
-      ghiChu: `Cập nhật ${field} = ${value}`,
+      ...patch,
+      LyDo: lyDoInput.trim() || (activeItem.nh.LyDo ?? undefined),
     });
+    if (!res.ok && res.error) {
+      setActionError(res.error);
+    }
   };
 
   const handleQrSearch = (e: React.FormEvent) => {
@@ -269,6 +303,8 @@ export function NhapHocModule({
   const pendingOffline = offlineQueue.filter(
     (o) => o.status === 'PENDING' || o.status === 'CONFLICT'
   ).length;
+
+  const showSk = canViewPhanLoaiSK(currentUser.MaNhom);
 
   return (
     <div>
@@ -369,6 +405,16 @@ export function NhapHocModule({
             </form>
           </div>
 
+          {actionError && (
+            <div
+              role="alert"
+              className="px-3.5 py-2.5 rounded-[6px] bg-[#FEF2F2] border border-[#FECACA] text-[13px] text-[#991B1B] flex items-center gap-2"
+            >
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>{actionError}</span>
+            </div>
+          )}
+
           {activeItem ? (
             <div className="space-y-3.5">
               <div className={`${UI.card} px-4 py-3 flex flex-wrap items-center justify-between gap-3`}>
@@ -382,10 +428,21 @@ export function NhapHocModule({
                   <span className="text-[13px] text-[#4B5563]">
                     {nganhMap.get(activeItem.hs.MaNganh) ?? activeItem.hs.MaNganh} · ĐXT{' '}
                     <strong className="font-mono text-[#1F2937] tabular-nums">
-                      {activeItem.hs.DiemXetTuyen.toFixed(2)}
+                      {activeItem.diemXetTuyen.toFixed(2)}
                     </strong>
+                    {showSk && activeItem.hs.PhanLoaiSK && (
+                      <>
+                        {' '}
+                        · SK <strong className="font-mono">Loại {activeItem.hs.PhanLoaiSK}</strong>
+                      </>
+                    )}
                   </span>
                   <StatusChip status={activeItem.hs.TrangThai} />
+                  {formatDangXacMinhForRole(activeItem.hs.DangXacMinh, currentUser.MaNhom) && (
+                    <span className="px-2 py-0.5 rounded-[4px] bg-[#FEF3C7] text-[#92400E] border border-[#FDE68A] text-[12px] font-semibold">
+                      {formatDangXacMinhForRole(activeItem.hs.DangXacMinh, currentUser.MaNhom)}
+                    </span>
+                  )}
                 </div>
 
                 {permissions.canVerifyIsrHoSo && (
@@ -401,69 +458,160 @@ export function NhapHocModule({
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
-                {[
-                  {
-                    title: 'Tiếp nhận',
-                    field: 'KetQuaHoSoGoc' as const,
-                    value: activeItem.nh.KetQuaHoSoGoc,
-                    canEdit: permissions.canUpdateHoSoGoc,
-                  },
-                  {
-                    title: 'Thẩm tra',
-                    field: 'KetQuaThamTra' as const,
-                    value: activeItem.nh.KetQuaThamTra,
-                    canEdit: permissions.canUpdateThamTra,
-                  },
-                  {
-                    title: 'Khám',
-                    field: 'KetQuaPhucTra' as const,
-                    value: activeItem.nh.KetQuaPhucTra,
-                    canEdit: permissions.canUpdatePhucTra,
-                  },
-                ].map((board) => (
-                  <section key={board.field} className={`${UI.card} p-4 flex flex-col justify-between gap-3`}>
-                    <div className="flex items-center justify-between gap-2">
-                      <h3 className="text-[15px] font-semibold text-[#1F2937]">{board.title}</h3>
-                      <span
-                        className={`px-2 py-0.5 rounded-[4px] text-[12px] font-semibold ${checkBadgeClass(
-                          board.value
-                        )}`}
-                      >
-                        {LABELS_KETQUA_KIEMTRA[board.value]}
-                      </span>
-                    </div>
+                {/* Ban Tiếp nhận — KQDoiChieu */}
+                <section className={`${UI.card} p-4 flex flex-col justify-between gap-3`}>
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-[15px] font-semibold text-[#1F2937]">
+                      Đối chiếu hồ sơ gốc
+                    </h3>
+                    <span
+                      className={`px-2 py-0.5 rounded-[4px] text-[12px] font-semibold ${doiChieuBadgeClass(
+                        activeItem.nh.KQDoiChieu
+                      )}`}
+                    >
+                      {activeItem.nh.KQDoiChieu
+                        ? LABELS_KETQUA_DOICHIEU[activeItem.nh.KQDoiChieu]
+                        : 'Chưa KT'}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={!permissions.canUpdateHoSoGoc}
+                      onClick={() => void submitBoardDecision({ KQDoiChieu: 'DAT' })}
+                      className={`flex-1 h-8 px-3 rounded-[6px] text-[13px] font-medium inline-flex items-center justify-center gap-1 cursor-pointer disabled:opacity-40 ${
+                        activeItem.nh.KQDoiChieu === 'DAT'
+                          ? 'bg-[#1F3D2B] text-white'
+                          : 'bg-white border border-[#D1D5DB] text-[#1F2937] hover:bg-[#F9FAFB]'
+                      }`}
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      <span>Đạt</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!permissions.canUpdateHoSoGoc}
+                      onClick={() => void submitBoardDecision({ KQDoiChieu: 'THIEU' })}
+                      className={`flex-1 h-8 px-3 rounded-[6px] text-[13px] font-medium inline-flex items-center justify-center gap-1 cursor-pointer disabled:opacity-40 ${
+                        activeItem.nh.KQDoiChieu === 'THIEU'
+                          ? 'bg-[#B45309] text-white'
+                          : 'bg-white border border-[#FCD34D] text-[#92400E] hover:bg-[#FFFBEB]'
+                      }`}
+                    >
+                      <AlertTriangle className="w-3.5 h-3.5" />
+                      <span>Thiếu</span>
+                    </button>
+                  </div>
+                </section>
 
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        disabled={!board.canEdit}
-                        onClick={() => void handleQuickBoardDecision(board.field, 'Dat')}
-                        className={`flex-1 h-8 px-3 rounded-[6px] text-[13px] font-medium inline-flex items-center justify-center gap-1 cursor-pointer disabled:opacity-40 ${
-                          board.value === 'Dat'
-                            ? 'bg-[#1F3D2B] text-white'
-                            : 'bg-white border border-[#D1D5DB] text-[#1F2937] hover:bg-[#F9FAFB]'
-                        }`}
-                      >
-                        <Check className="w-3.5 h-3.5" />
-                        <span>Đạt</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={!board.canEdit}
-                        onClick={() => void handleQuickBoardDecision(board.field, 'KhongDat')}
-                        className={`flex-1 h-8 px-3 rounded-[6px] text-[13px] font-medium inline-flex items-center justify-center gap-1 cursor-pointer disabled:opacity-40 ${
-                          board.value === 'KhongDat'
-                            ? 'bg-[#B91C1C] text-white'
-                            : 'bg-white border border-[#FCA5A5] text-[#B91C1C] hover:bg-[#FEF2F2]'
-                        }`}
-                      >
-                        <X className="w-3.5 h-3.5" />
-                        <span>Không đạt</span>
-                      </button>
-                    </div>
-                  </section>
-                ))}
+                {/* Ban Thẩm tra — KQThamTra */}
+                <section className={`${UI.card} p-4 flex flex-col justify-between gap-3`}>
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-[15px] font-semibold text-[#1F2937]">
+                      Thẩm tra lý lịch
+                    </h3>
+                    <span
+                      className={`px-2 py-0.5 rounded-[4px] text-[12px] font-semibold ${datKhongBadgeClass(
+                        activeItem.nh.KQThamTra
+                      )}`}
+                    >
+                      {activeItem.nh.KQThamTra
+                        ? LABELS_KETQUA_DATKHONG[activeItem.nh.KQThamTra]
+                        : 'Chưa KT'}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={!permissions.canUpdateThamTra}
+                      onClick={() => void submitBoardDecision({ KQThamTra: 'DAT' })}
+                      className={`flex-1 h-8 px-3 rounded-[6px] text-[13px] font-medium inline-flex items-center justify-center gap-1 cursor-pointer disabled:opacity-40 ${
+                        activeItem.nh.KQThamTra === 'DAT'
+                          ? 'bg-[#1F3D2B] text-white'
+                          : 'bg-white border border-[#D1D5DB] text-[#1F2937] hover:bg-[#F9FAFB]'
+                      }`}
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      <span>Đạt</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!permissions.canUpdateThamTra}
+                      onClick={() => void submitBoardDecision({ KQThamTra: 'KHONG_DAT' })}
+                      className={`flex-1 h-8 px-3 rounded-[6px] text-[13px] font-medium inline-flex items-center justify-center gap-1 cursor-pointer disabled:opacity-40 ${
+                        activeItem.nh.KQThamTra === 'KHONG_DAT'
+                          ? 'bg-[#B91C1C] text-white'
+                          : 'bg-white border border-[#FCA5A5] text-[#B91C1C] hover:bg-[#FEF2F2]'
+                      }`}
+                    >
+                      <X className="w-3.5 h-3.5" />
+                      <span>Không đạt</span>
+                    </button>
+                  </div>
+                </section>
+
+                {/* Ban Khám phúc tra — KQKham */}
+                <section className={`${UI.card} p-4 flex flex-col justify-between gap-3`}>
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-[15px] font-semibold text-[#1F2937]">
+                      Khám phúc tra SK
+                    </h3>
+                    <span
+                      className={`px-2 py-0.5 rounded-[4px] text-[12px] font-semibold ${datKhongBadgeClass(
+                        activeItem.nh.KQKham
+                      )}`}
+                    >
+                      {activeItem.nh.KQKham
+                        ? LABELS_KETQUA_DATKHONG[activeItem.nh.KQKham]
+                        : 'Chưa KT'}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={!permissions.canUpdatePhucTra}
+                      onClick={() => void submitBoardDecision({ KQKham: 'DAT' })}
+                      className={`flex-1 h-8 px-3 rounded-[6px] text-[13px] font-medium inline-flex items-center justify-center gap-1 cursor-pointer disabled:opacity-40 ${
+                        activeItem.nh.KQKham === 'DAT'
+                          ? 'bg-[#1F3D2B] text-white'
+                          : 'bg-white border border-[#D1D5DB] text-[#1F2937] hover:bg-[#F9FAFB]'
+                      }`}
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      <span>Đạt</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!permissions.canUpdatePhucTra}
+                      onClick={() => void submitBoardDecision({ KQKham: 'KHONG_DAT' })}
+                      className={`flex-1 h-8 px-3 rounded-[6px] text-[13px] font-medium inline-flex items-center justify-center gap-1 cursor-pointer disabled:opacity-40 ${
+                        activeItem.nh.KQKham === 'KHONG_DAT'
+                          ? 'bg-[#B91C1C] text-white'
+                          : 'bg-white border border-[#FCA5A5] text-[#B91C1C] hover:bg-[#FEF2F2]'
+                      }`}
+                    >
+                      <X className="w-3.5 h-3.5" />
+                      <span>Không đạt</span>
+                    </button>
+                  </div>
+                </section>
               </div>
+
+              {(permissions.canUpdateThamTra || permissions.canUpdatePhucTra || permissions.canUpdateHoSoGoc) && (
+                <div className={`${UI.card} px-4 py-2.5 flex flex-wrap items-center gap-2.5`}>
+                  <label htmlFor="nhaphoc-lydo" className="text-[13px] font-medium text-[#374151] whitespace-nowrap">
+                    Lý do (bắt buộc nếu Không đạt):
+                  </label>
+                  <input
+                    id="nhaphoc-lydo"
+                    type="text"
+                    value={lyDoInput}
+                    onChange={(e) => setLyDoInput(e.target.value)}
+                    placeholder="Nhập lý do thẩm tra / phúc tra sức khỏe..."
+                    className={`${UI.input} flex-1 min-w-[240px]`}
+                  />
+                </div>
+              )}
             </div>
           ) : (
             <div className={`${UI.card} py-8 text-center text-[14px] text-[#4B5563]`}>
@@ -480,7 +628,7 @@ export function NhapHocModule({
                     <th className="py-2.5 px-3">Họ tên</th>
                     <th className="py-2.5 px-3">Ngành</th>
                     <th className="py-2.5 px-3 text-right">Ngày đến</th>
-                    <th className="py-2.5 px-3">Tiếp nhận</th>
+                    <th className="py-2.5 px-3">Đối chiếu</th>
                     <th className="py-2.5 px-3">Thẩm tra</th>
                     <th className="py-2.5 px-3">Khám</th>
                     <th className="py-2.5 px-3">Trạng thái</th>
@@ -492,6 +640,10 @@ export function NhapHocModule({
                   ) : (
                     pageRows.map(({ hs, ts, nh }) => {
                       const isSelected = activeItem?.hs.MaHS === hs.MaHS;
+                      const verifyLabel = formatDangXacMinhForRole(
+                        hs.DangXacMinh,
+                        currentUser.MaNhom
+                      );
                       return (
                         <tr
                           key={hs.MaHS}
@@ -504,7 +656,12 @@ export function NhapHocModule({
                             {hs.MaHS}
                           </td>
                           <td className="py-2 px-3 font-medium text-[#1F2937] whitespace-nowrap">
-                            {ts?.HoTen ?? hs.MaTS}
+                            <span>{ts?.HoTen ?? hs.MaTS}</span>
+                            {verifyLabel && (
+                              <span className="ml-1.5 px-1.5 py-0.5 rounded-[4px] bg-[#FEF3C7] text-[#92400E] text-[11px] font-medium">
+                                {verifyLabel}
+                              </span>
+                            )}
                           </td>
                           <td className="py-2 px-3 text-[#4B5563] whitespace-nowrap">
                             {hs.MaNganh}
@@ -514,29 +671,29 @@ export function NhapHocModule({
                           </td>
                           <td className="py-2 px-3 whitespace-nowrap">
                             <span
-                              className={`px-1.5 py-0.5 rounded-[4px] text-[12px] font-medium ${checkBadgeClass(
-                                nh.KetQuaHoSoGoc
+                              className={`px-1.5 py-0.5 rounded-[4px] text-[12px] font-medium ${doiChieuBadgeClass(
+                                nh.KQDoiChieu
                               )}`}
                             >
-                              {LABELS_KETQUA_KIEMTRA[nh.KetQuaHoSoGoc]}
+                              {nh.KQDoiChieu ? LABELS_KETQUA_DOICHIEU[nh.KQDoiChieu] : 'Chưa KT'}
                             </span>
                           </td>
                           <td className="py-2 px-3 whitespace-nowrap">
                             <span
-                              className={`px-1.5 py-0.5 rounded-[4px] text-[12px] font-medium ${checkBadgeClass(
-                                nh.KetQuaThamTra
+                              className={`px-1.5 py-0.5 rounded-[4px] text-[12px] font-medium ${datKhongBadgeClass(
+                                nh.KQThamTra
                               )}`}
                             >
-                              {LABELS_KETQUA_KIEMTRA[nh.KetQuaThamTra]}
+                              {nh.KQThamTra ? LABELS_KETQUA_DATKHONG[nh.KQThamTra] : 'Chưa KT'}
                             </span>
                           </td>
                           <td className="py-2 px-3 whitespace-nowrap">
                             <span
-                              className={`px-1.5 py-0.5 rounded-[4px] text-[12px] font-medium ${checkBadgeClass(
-                                nh.KetQuaPhucTra
+                              className={`px-1.5 py-0.5 rounded-[4px] text-[12px] font-medium ${datKhongBadgeClass(
+                                nh.KQKham
                               )}`}
                             >
-                              {LABELS_KETQUA_KIEMTRA[nh.KetQuaPhucTra]}
+                              {nh.KQKham ? LABELS_KETQUA_DATKHONG[nh.KQKham] : 'Chưa KT'}
                             </span>
                           </td>
                           <td className="py-2 px-3 whitespace-nowrap">
@@ -624,14 +781,14 @@ export function NhapHocModule({
                     <th className="py-2.5 px-3">Họ tên</th>
                     <th className="py-2.5 px-3">Ngành</th>
                     <th className="py-2.5 px-3 text-right">ĐXT</th>
-                    <th className="py-2.5 px-3">Hệ / Tiểu đoàn</th>
+                    <th className="py-2.5 px-3">Hệ / Tiểu đoàn (BANGIAO)</th>
                   </tr>
                 </thead>
                 <tbody>
                   {enrolledRows.length === 0 ? (
                     <EmptyTableRow colSpan={6} />
                   ) : (
-                    enrolledRows.map(({ hs, ts, nh }) => {
+                    enrolledRows.map(({ hs, ts, donViNhan, diemXetTuyen }) => {
                       const checked = selectedHandoverIds.includes(hs.MaHS);
                       return (
                         <tr key={hs.MaHS} className={UI.tableRow}>
@@ -656,12 +813,12 @@ export function NhapHocModule({
                           <td className="py-2 px-3">{ts?.HoTen ?? hs.MaTS}</td>
                           <td className="py-2 px-3">{hs.MaNganh}</td>
                           <td className={`py-2 px-3 font-semibold ${UI.numCell}`}>
-                            {hs.DiemXetTuyen.toFixed(2)}
+                            {diemXetTuyen.toFixed(2)}
                           </td>
                           <td className="py-2 px-3">
                             <select
                               aria-label={`Đơn vị ${hs.MaHS}`}
-                              value={nh.HeTieuDoan ?? defaultHeTieuDoanForMajor(hs.MaNganh)}
+                              value={donViNhan}
                               onChange={(e) => void onUpdateHeTieuDoan(hs.MaHS, e.target.value)}
                               className={UI.select}
                             >
@@ -781,7 +938,9 @@ export function NhapHocModule({
             <AdmissionNoticeModal
               hoso={item.hs}
               tsCb={item.ts}
-              tsBm={item.bm}
+              cccdMasked={item.cccdMasked}
+              vung={getCandidateVung(db.TINH, item.ts.MaTinh)}
+              diemXetTuyen={item.diemXetTuyen}
               tenNganh={nganhMap.get(item.hs.MaNganh) ?? item.hs.MaNganh}
               tenDonVi={dvMap.get(item.hs.MaDV) ?? item.hs.MaDV}
               onClose={() => setPrintNoticeMaHS(null)}

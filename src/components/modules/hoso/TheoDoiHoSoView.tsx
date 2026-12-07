@@ -18,18 +18,30 @@ import {
   getLifecycleStageIndex,
 } from '../../../utils/intakeValidation';
 import {
-  type RunIsrVerificationError,
-  type RunIsrVerificationOptions,
-  type RunIsrVerificationResult,
-  getApplicationVerificationSummary,
+  type RunIsrReconError,
+  type RunIsrReconOptions,
+  type RunIsrReconResult,
+  getApplicationReconSummary,
 } from '../../../utils/isrEngine';
 import { parseAndLookupQrCode } from '../../../utils/qrLookup';
-import { getAllowedNextStatusesFromTable } from '../../../utils/stateMachine';
 import {
-  type RolePermissions,
+  type RolePermissionSet,
+  canViewDangXacMinhDetail,
+  canViewDiemRuiRo,
+  canViewPhanLoaiSK,
   filterHosoByRoleScope,
+  formatDangXacMinhForRole,
   isScoreOnlyScopedRole,
 } from '../../../utils/rbac';
+import {
+  buildDiemXetTuyenMap,
+  getCandidateVung,
+  getHosoMissingDocLabels,
+  getNguoiDungHoTen,
+  getOpenPhieuBoSung,
+  getTinhName,
+} from '../../../utils/schemaHelpers';
+import { getAllowedNextStatusesFromTable } from '../../../utils/stateMachine';
 import { IsrVerifyModal } from '../../isr/IsrVerifyModal';
 import {
   ConfirmDialog,
@@ -45,31 +57,37 @@ import { PrintDocumentModal, type PrintDocumentType } from './PrintDocumentModal
 
 interface TheoDoiHoSoViewProps {
   db: DatabaseState;
-  permissions: RolePermissions;
+  permissions: RolePermissionSet;
   currentUser: NGUOIDUNG;
   systemDate: string;
+  maskedCccdMap: Record<number, string>;
   initialSelectedMaHS?: string | null;
   onUpdateStatus: (
     maHS: string,
     nextStatus: TrangThaiHoSo,
     ghiChu: string,
-    updatedScore?: number
-  ) => Promise<boolean>;
+    options?: { hanBoSung?: string; skipLockCheck?: boolean }
+  ) => Promise<{ ok: boolean; error?: string }>;
   onCancelApplication: (
     maHS: string,
     lyDo: string
-  ) => Promise<{ ok: true } | { ok: false; error: string }>;
+  ) => Promise<{ ok: boolean; error?: string }>;
   onResolveYeuCau: (
-    maYC: string,
+    maYC: number,
     decision: 'DA_DUYET' | 'TU_CHOI'
-  ) => Promise<{ ok: true } | { ok: false; error: string }>;
+  ) => Promise<{ ok: boolean; error?: string }>;
   onVerifyIsrApplication: (
     maHS: string,
-    options?: RunIsrVerificationOptions
-  ) => Promise<RunIsrVerificationResult | RunIsrVerificationError>;
+    options?: RunIsrReconOptions
+  ) => Promise<RunIsrReconResult | RunIsrReconError>;
+  onClearDangXacMinh: (
+    maHS: string,
+    lyDo: string
+  ) => Promise<boolean>;
 }
 
 const ALL_STATUSES: TrangThaiHoSo[] = [
+  'KHOI_TAO',
   'DA_NHAN',
   'HOP_LE',
   'CHO_BO_SUNG',
@@ -81,7 +99,6 @@ const ALL_STATUSES: TrangThaiHoSo[] = [
   'CHO_PHUC_TRA',
   'DA_NHAP_HOC',
   'KHONG_NHAP_HOC',
-  'DA_HUY',
 ];
 
 const PAGE_SIZE = 50;
@@ -91,10 +108,12 @@ export function TheoDoiHoSoView({
   permissions,
   currentUser,
   systemDate,
+  maskedCccdMap,
   initialSelectedMaHS,
   onUpdateStatus,
   onCancelApplication,
   onVerifyIsrApplication,
+  onClearDangXacMinh,
 }: TheoDoiHoSoViewProps) {
   const scoreOnlyMode = useMemo(
     () => isScoreOnlyScopedRole(currentUser.MaNhom),
@@ -104,8 +123,10 @@ export function TheoDoiHoSoView({
     () => filterHosoByRoleScope(db.HOSO, currentUser.MaNhom),
     [db.HOSO, currentUser.MaNhom]
   );
+  const showPhanLoaiSK = canViewPhanLoaiSK(currentUser.MaNhom);
+  const showDiemRuiRo = canViewDiemRuiRo(currentUser.MaNhom);
+  const showXacMinhDetail = canViewDangXacMinhDetail(currentUser.MaNhom);
 
-  // Single-row filter: Mã, Họ tên, Đơn vị, Ngành, Trạng thái
   const [filterCode, setFilterCode] = useState('');
   const [filterName, setFilterName] = useState('');
   const [filterDV, setFilterDV] = useState('ALL');
@@ -113,18 +134,16 @@ export function TheoDoiHoSoView({
   const [filterStatus, setFilterStatus] = useState<string>('ALL');
   const [page, setPage] = useState(1);
 
-  // QR lookup popover/inline
   const [showQrBox, setShowQrBox] = useState(false);
   const [qrInput, setQrInput] = useState('');
   const [qrMsg, setQrMsg] = useState<string | null>(null);
 
-  // Right drawer state (closed by default unless initialSelectedMaHS provided)
   const [drawerMaHS, setDrawerMaHS] = useState<string | null>(initialSelectedMaHS ?? null);
   const [showDecrypted, setShowDecrypted] = useState(false);
   const [decryptedData, setDecryptedData] = useState<{
     diaChi: string;
-    sucKhoe: string;
-    lyLich: string;
+    soDienThoai: string;
+    email: string;
   } | null>(null);
   const [nextStatus, setNextStatus] = useState<TrangThaiHoSo | ''>('');
   const [statusNote, setStatusNote] = useState('');
@@ -178,6 +197,10 @@ export function TheoDoiHoSoView({
     () => new Map(db.MONTHI.map((m) => [m.MaMon, m.TenMon])),
     [db.MONTHI]
   );
+  const diemXtMap = useMemo(
+    () => buildDiemXetTuyenMap(db.NGUYENVONG),
+    [db.NGUYENVONG]
+  );
 
   const supplementReminders = useMemo(
     () => evaluateSupplementReminders(db, systemDate),
@@ -223,6 +246,7 @@ export function TheoDoiHoSoView({
   );
   const selectedTs = selectedHs ? tsCbMap.get(selectedHs.MaTS) ?? null : null;
   const selectedBm = selectedHs ? tsBmMap.get(selectedHs.MaTS) ?? null : null;
+  const selectedOpenPhieu = selectedHs ? getOpenPhieuBoSung(db, selectedHs.MaHS) : undefined;
 
   const selectedHistory = useMemo(() => {
     if (!selectedHs) return [];
@@ -231,7 +255,7 @@ export function TheoDoiHoSoView({
 
   const selectedScores = useMemo(() => {
     if (!selectedHs) return [];
-    return db.DIEMTHI.filter((d) => d.MaHS === selectedHs.MaHS);
+    return db.DIEMTHI.filter((d) => d.MaTS === selectedHs.MaTS);
   }, [db.DIEMTHI, selectedHs]);
 
   const selectedDocs = useMemo(() => {
@@ -251,8 +275,8 @@ export function TheoDoiHoSoView({
   const activeStageIndex = selectedHs ? getLifecycleStageIndex(selectedHs.TrangThai) : 0;
 
   const isrSummary = useMemo(
-    () => (selectedHs ? getApplicationVerificationSummary(db.ISR_XACMINH, selectedHs.MaHS) : null),
-    [db.ISR_XACMINH, selectedHs]
+    () => (selectedHs ? getApplicationReconSummary(db, selectedHs.MaHS) : null),
+    [db, selectedHs]
   );
 
   const handleToggleDecrypt = async () => {
@@ -261,12 +285,12 @@ export function TheoDoiHoSoView({
       setShowDecrypted(false);
       return;
     }
-    const [diaChi, sucKhoe, lyLich] = await Promise.all([
-      decryptAesGcm(selectedBm.DiaChi_Enc),
-      decryptAesGcm(selectedBm.SucKhoe_Enc),
-      decryptAesGcm(selectedBm.LyLich_Enc),
+    const [diaChi, soDienThoai, email] = await Promise.all([
+      decryptAesGcm(selectedBm.DiaChi_MaHoa),
+      decryptAesGcm(selectedBm.SoDienThoai_MaHoa),
+      selectedBm.Email_MaHoa ? decryptAesGcm(selectedBm.Email_MaHoa) : Promise.resolve('—'),
     ]);
-    setDecryptedData({ diaChi, sucKhoe, lyLich });
+    setDecryptedData({ diaChi, soDienThoai, email });
     setShowDecrypted(true);
   };
 
@@ -274,7 +298,9 @@ export function TheoDoiHoSoView({
     e.preventDefault();
     const res = parseAndLookupQrCode(qrInput, db);
     if (res.found && res.hoso) {
-      setQrMsg(res.integrityVerified ? `Khớp ${res.hoso.MaHS}` : `${res.hoso.MaHS} (mã kiểm tra lệch)`);
+      setQrMsg(
+        res.integrityVerified ? `Khớp ${res.hoso.MaHS}` : `${res.hoso.MaHS} (mã kiểm tra lệch)`
+      );
       setDrawerMaHS(res.hoso.MaHS);
     } else {
       setQrMsg('Không tìm thấy hồ sơ');
@@ -283,26 +309,26 @@ export function TheoDoiHoSoView({
 
   const openPrintForHs = (hs: DatabaseState['HOSO'][number], docType: PrintDocumentType) => {
     const ts = tsCbMap.get(hs.MaTS);
-    const bm = tsBmMap.get(hs.MaTS);
+    const phieu = getOpenPhieuBoSung(db, hs.MaHS);
     setPrintPreview({
       docType,
       items: [
         {
           MaHS: hs.MaHS,
           MaTS: hs.MaTS,
-          HoTen: scoreOnlyMode ? '[Ẩn]' : (ts?.HoTen ?? hs.MaTS),
-          CCCD_Masked: bm?.CCCD_Masked ?? '************',
+          HoTen: scoreOnlyMode ? '[Ẩn]' : (ts?.HoTen ?? String(hs.MaTS)),
+          CCCD_Masked: maskedCccdMap[hs.MaTS] ?? '************',
           MaDot: hs.MaDot,
           MaDV: hs.MaDV,
-          SoCongVan: hs.SoCongVan ?? '',
+          SoCongVan: '',
           MaNganh: hs.MaNganh,
-          ToHop: hs.ToHop,
-          DiemXetTuyen: hs.DiemXetTuyen,
+          MaToHop: hs.MaToHop,
+          DiemXetTuyen: diemXtMap.get(hs.MaHS) ?? 0,
           TrangThai: hs.TrangThai,
           NgayNhan: hs.NgayNhan,
-          HanBoSung: hs.HanBoSung,
-          GiayToThieu: hs.GiayToThieu ?? [],
-          LyDo: '',
+          HanBoSung: phieu?.HanBoSung,
+          GiayToThieu: getHosoMissingDocLabels(db, hs.MaHS),
+          LyDo: getHosoMissingDocLabels(db, hs.MaHS).join(', '),
         },
       ],
     });
@@ -310,7 +336,6 @@ export function TheoDoiHoSoView({
 
   return (
     <div className="space-y-4">
-      {/* Single-Row Filter Bar: Mã · Họ tên · Đơn vị · Ngành · Trạng thái */}
       <div className={UI.filterBar}>
         <input
           type="text"
@@ -407,7 +432,6 @@ export function TheoDoiHoSoView({
         </form>
       )}
 
-      {/* 50-Row Paginated Table */}
       <div className={UI.tableWrap}>
         <div className="overflow-x-auto max-h-[620px]">
           <table className="w-full text-[13px] border-collapse">
@@ -432,7 +456,8 @@ export function TheoDoiHoSoView({
               ) : (
                 pageRows.map((hs) => {
                   const ts = tsCbMap.get(hs.MaTS);
-                  const bm = tsBmMap.get(hs.MaTS);
+                  const dxt = diemXtMap.get(hs.MaHS) ?? 0;
+                  const xmLabel = formatDangXacMinhForRole(hs.DangXacMinh, currentUser.MaNhom);
                   return (
                     <tr
                       key={hs.MaHS}
@@ -449,7 +474,7 @@ export function TheoDoiHoSoView({
                       </td>
                       {!scoreOnlyMode && (
                         <td className="py-2 px-3 font-mono text-[12px] text-[#6B7280] whitespace-nowrap">
-                          {bm?.CCCD_Masked ?? '—'}
+                          {maskedCccdMap[hs.MaTS] ?? '—'}
                         </td>
                       )}
                       <td className="py-2 px-3 text-[#4B5563] max-w-[150px] truncate">
@@ -459,13 +484,20 @@ export function TheoDoiHoSoView({
                         {hs.MaNganh}
                       </td>
                       <td className="py-2 px-3 font-mono text-[12px] text-[#4B5563] whitespace-nowrap">
-                        {hs.ToHop}
+                        {hs.MaToHop}
                       </td>
                       <td className="py-2 px-3 text-right font-mono font-semibold text-[#1F2937] whitespace-nowrap">
-                        {hs.DiemXetTuyen.toFixed(2)}
+                        {dxt.toFixed(2)}
                       </td>
                       <td className="py-2 px-3 whitespace-nowrap">
-                        <StatusChip status={hs.TrangThai} compact />
+                        <div className="flex items-center gap-1.5">
+                          <StatusChip status={hs.TrangThai} compact />
+                          {xmLabel && (
+                            <span className="px-1.5 py-0.5 rounded text-[11px] font-medium bg-[#FEF3C7] text-[#92400E]">
+                              {xmLabel}
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td
                         className="py-2 px-3 text-right whitespace-nowrap"
@@ -522,11 +554,16 @@ export function TheoDoiHoSoView({
         />
       </div>
 
-      {/* Right-Side Detail Drawer */}
       <RightDrawer
         open={Boolean(selectedHs)}
-        title={selectedHs ? `${selectedHs.MaHS}${!scoreOnlyMode && selectedTs ? ` · ${selectedTs.HoTen}` : ''}` : ''}
-        subtitle={selectedHs ? `${selectedHs.MaDot} · ${dvMap.get(selectedHs.MaDV) ?? selectedHs.MaDV}` : undefined}
+        title={
+          selectedHs
+            ? `${selectedHs.MaHS}${!scoreOnlyMode && selectedTs ? ` · ${selectedTs.HoTen}` : ''}`
+            : ''
+        }
+        subtitle={
+          selectedHs ? `${selectedHs.MaDot} · ${dvMap.get(selectedHs.MaDV) ?? selectedHs.MaDV}` : undefined
+        }
         onClose={() => setDrawerMaHS(null)}
         headerActions={
           selectedHs && (
@@ -560,15 +597,41 @@ export function TheoDoiHoSoView({
       >
         {selectedHs && (
           <div className="space-y-5">
-            {/* Candidate Info on Top */}
             <section className="space-y-3">
-              <div className="flex items-center justify-between">
-                <StatusChip status={selectedHs.TrangThai} />
-                {isrSummary && isrSummary.hasRecords && (
-                  <span className="text-[12px] font-mono text-[#4B5563]">
-                    Xác minh: {isrSummary.isFlaggedNghiVan ? `Nghi vấn (${isrSummary.nghiVanCount})` : 'Khớp'}
-                  </span>
-                )}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <StatusChip status={selectedHs.TrangThai} />
+                  {formatDangXacMinhForRole(selectedHs.DangXacMinh, currentUser.MaNhom) && (
+                    <span className="px-2 py-0.5 rounded-[4px] text-[12px] font-semibold bg-[#FEF3C7] text-[#92400E]">
+                      {formatDangXacMinhForRole(selectedHs.DangXacMinh, currentUser.MaNhom)}
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2">
+                  {isrSummary && isrSummary.ketQuaList.length > 0 && showXacMinhDetail && (
+                    <span className="text-[12px] font-mono text-[#4B5563]">
+                      TS:{' '}
+                      {isrSummary.isFlagged
+                        ? `Nghi vấn (${isrSummary.dauHieuList.length || 1})`
+                        : 'Khớp'}
+                    </span>
+                  )}
+                  {selectedHs.DangXacMinh === 1 && showXacMinhDetail && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void onClearDangXacMinh(
+                          selectedHs.MaHS,
+                          'Đã hoàn thành đối chiếu, gỡ cờ xác minh'
+                        )
+                      }
+                      className={UI.btnSecondary}
+                    >
+                      Gỡ cờ xác minh
+                    </button>
+                  )}
+                </div>
               </div>
 
               <div className="grid grid-cols-2 gap-x-4 gap-y-2 text-[13px] bg-[#F9FAFB] border border-[#E5E7EB] rounded-[6px] p-3.5">
@@ -581,7 +644,7 @@ export function TheoDoiHoSoView({
                     <div>
                       <span className="text-[#6B7280] text-[12px] block">CCCD</span>
                       <span className="font-mono text-[#1F2937]">
-                        {selectedBm?.CCCD_Masked ?? '—'}
+                        {maskedCccdMap[selectedHs.MaTS] ?? '—'}
                       </span>
                     </div>
                     <div>
@@ -591,42 +654,60 @@ export function TheoDoiHoSoView({
                       </span>
                     </div>
                     <div>
-                      <span className="text-[#4B5563] text-[12px] block">Vùng</span>
-                      <span>{LABELS_VUNG[selectedTs.Vung]}</span>
+                      <span className="text-[#4B5563] text-[12px] block">Tỉnh / Vùng</span>
+                      <span>
+                        {getTinhName(db.TINH, selectedTs.MaTinh)} (
+                        {LABELS_VUNG[getCandidateVung(db.TINH, selectedTs.MaTinh)]})
+                      </span>
                     </div>
                   </>
                 )}
                 <div>
                   <span className="text-[#4B5563] text-[12px] block">Ngành / Tổ hợp</span>
                   <span className="font-medium">
-                    {nganhMap.get(selectedHs.MaNganh) ?? selectedHs.MaNganh} ({selectedHs.ToHop})
+                    {nganhMap.get(selectedHs.MaNganh) ?? selectedHs.MaNganh} ({selectedHs.MaToHop})
                   </span>
                 </div>
                 <div>
                   <span className="text-[#4B5563] text-[12px] block">Điểm xét tuyển</span>
                   <span className="font-mono font-bold text-[#1F3D2B] tabular-nums">
-                    {selectedHs.DiemXetTuyen.toFixed(2)}
+                    {(diemXtMap.get(selectedHs.MaHS) ?? 0).toFixed(2)}
                   </span>
                 </div>
                 <div>
                   <span className="text-[#4B5563] text-[12px] block">Ngày nhận</span>
                   <span className="font-mono tabular-nums">{formatDateVN(selectedHs.NgayNhan)}</span>
                 </div>
-                {selectedHs.HanBoSung && (
+                {selectedOpenPhieu && (
                   <div>
                     <span className="text-[#4B5563] text-[12px] block">Hạn bổ sung</span>
                     <span className="font-mono text-[#92400E] font-medium tabular-nums">
-                      {formatDateVN(selectedHs.HanBoSung)}
+                      {formatDateVN(selectedOpenPhieu.HanBoSung)}
+                    </span>
+                  </div>
+                )}
+                {showPhanLoaiSK && (
+                  <div>
+                    <span className="text-[#4B5563] text-[12px] block">Phân loại sức khỏe</span>
+                    <span className="font-mono font-semibold text-[#1F2937]">
+                      Loại {selectedHs.PhanLoaiSK} ({selectedHs.KQSucKhoe})
+                    </span>
+                  </div>
+                )}
+                {showDiemRuiRo && (
+                  <div>
+                    <span className="text-[#4B5563] text-[12px] block">Điểm rủi ro</span>
+                    <span className="font-mono font-semibold text-[#1F2937]">
+                      {selectedHs.DiemRuiRo}/100
                     </span>
                   </div>
                 )}
               </div>
 
-              {/* Sensitive Encrypted Data Toggle */}
               {!scoreOnlyMode && selectedBm && (
                 <div className="border border-[#E5E7EB] rounded-[6px] p-3 text-[13px] space-y-2">
                   <div className="flex items-center justify-between">
-                    <span className="font-medium text-[#374151]">Thông tin bảo mật</span>
+                    <span className="font-medium text-[#374151]">Thông tin bảo mật (THISINH_BM)</span>
                     {permissions.canViewSensitiveDecrypted && (
                       <button
                         type="button"
@@ -641,21 +722,20 @@ export function TheoDoiHoSoView({
                   {showDecrypted && decryptedData ? (
                     <div className="space-y-1 text-[13px] text-[#1F2937]">
                       <div><span className="text-[#6B7280]">Địa chỉ:</span> {decryptedData.diaChi}</div>
-                      <div><span className="text-[#6B7280]">Sức khỏe:</span> {decryptedData.sucKhoe}</div>
-                      <div><span className="text-[#6B7280]">Lý lịch:</span> {decryptedData.lyLich}</div>
+                      <div><span className="text-[#6B7280]">Số điện thoại:</span> {decryptedData.soDienThoai}</div>
+                      <div><span className="text-[#6B7280]">Email:</span> {decryptedData.email}</div>
                     </div>
                   ) : (
                     <div className="space-y-1 font-mono text-[11px] text-[#6B7280]">
-                      <div className="truncate">DiaChi_Enc: {selectedBm.DiaChi_Enc}</div>
-                      <div className="truncate">SucKhoe_Enc: {selectedBm.SucKhoe_Enc}</div>
-                      <div className="truncate">LyLich_Enc: {selectedBm.LyLich_Enc}</div>
+                      <div className="truncate">DiaChi_MaHoa: {selectedBm.DiaChi_MaHoa}</div>
+                      <div className="truncate">SoDienThoai_MaHoa: {selectedBm.SoDienThoai_MaHoa}</div>
+                      <div className="truncate">SoCCCD_Bam: {selectedBm.SoCCCD_Bam}</div>
                     </div>
                   )}
                 </div>
               )}
             </section>
 
-            {/* Horizontal Lifecycle Timeline */}
             <section className="space-y-2">
               <h3 className="text-[13px] font-semibold text-[#374151]">Tiến trình hồ sơ</h3>
               <div className="border border-[#E5E7EB] rounded-[6px] p-3.5 overflow-x-auto">
@@ -714,7 +794,6 @@ export function TheoDoiHoSoView({
               </div>
             </section>
 
-            {/* Scores & Documents compact */}
             {(selectedScores.length > 0 || selectedDocs.length > 0) && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-[12px]">
                 {selectedScores.length > 0 && (
@@ -722,7 +801,7 @@ export function TheoDoiHoSoView({
                     <div className="font-semibold text-[#374151] mb-1.5">Điểm thi</div>
                     <div className="space-y-1">
                       {selectedScores.map((s) => (
-                        <div key={s.MaMon} className="flex justify-between">
+                        <div key={`${s.MaTS}-${s.NamThi}-${s.MaMon}`} className="flex justify-between">
                           <span className="text-[#4B5563]">{monMap.get(s.MaMon) ?? s.MaMon}</span>
                           <span className="font-mono font-semibold">{s.Diem.toFixed(2)}</span>
                         </div>
@@ -741,10 +820,14 @@ export function TheoDoiHoSoView({
                           </span>
                           <span
                             className={`font-medium shrink-0 ${
-                              g.DaNop && g.HopLe ? 'text-[#166534]' : 'text-[#B91C1C]'
+                              g.TinhTrang === 'HOP_LE' ? 'text-[#166534]' : 'text-[#B91C1C]'
                             }`}
                           >
-                            {g.DaNop && g.HopLe ? 'Đủ' : 'Thiếu'}
+                            {g.TinhTrang === 'HOP_LE'
+                              ? 'Đủ'
+                              : g.TinhTrang === 'KHONG_HOP_LE'
+                                ? 'Không hợp lệ'
+                                : 'Thiếu'}
                           </span>
                         </div>
                       ))}
@@ -754,7 +837,6 @@ export function TheoDoiHoSoView({
               </div>
             )}
 
-            {/* Status Transition Action */}
             {permissions.canUpdateApplicationStatus && allowedNextStatuses.length > 0 && (
               <section className="border border-[#E5E7EB] rounded-[6px] p-3.5 space-y-2.5 bg-[#FAFBFB]">
                 <div className="text-[13px] font-semibold text-[#374151]">Cập nhật trạng thái</div>
@@ -800,8 +882,8 @@ export function TheoDoiHoSoView({
                   </button>
                 </div>
 
-                {selectedHs.TrangThai !== 'DA_HUY' &&
-                  allowedNextStatuses.includes('DA_HUY') && (
+                {selectedHs.TrangThai !== 'TRA_LAI' &&
+                  allowedNextStatuses.includes('TRA_LAI') && (
                     <div className="pt-2 border-t border-[#E5E7EB]">
                       <div className="flex flex-wrap items-center gap-2">
                         <input
@@ -826,7 +908,6 @@ export function TheoDoiHoSoView({
               </section>
             )}
 
-            {/* History Table (THEODOI_HS) */}
             <section className="space-y-2">
               <h3 className="text-[13px] font-semibold text-[#374151]">
                 Lịch sử xử lý ({selectedHistory.length})
@@ -835,7 +916,7 @@ export function TheoDoiHoSoView({
                 <table className="w-full text-[12px] border-collapse">
                   <thead>
                     <tr className="bg-[#F9FAFB] border-b border-[#E5E7EB] text-left font-semibold text-[#374151]">
-                      <th className="py-2 px-3 text-right whitespace-nowrap">Thời gian</th>
+                      <th className="py-2 px-3 text-right whitespace-nowrap">Thời điểm</th>
                       <th className="py-2 px-3 whitespace-nowrap">Trạng thái</th>
                       <th className="py-2 px-3 whitespace-nowrap">Người thực hiện</th>
                       <th className="py-2 px-3">Ghi chú</th>
@@ -848,15 +929,15 @@ export function TheoDoiHoSoView({
                       selectedHistory.map((td) => (
                         <tr key={td.MaTD} className={UI.tableRow}>
                           <td className="py-2 px-3 text-right font-mono text-[#4B5563] whitespace-nowrap tabular-nums">
-                            {formatDateVN(td.ThoiGian, true)}
+                            {formatDateVN(td.ThoiDiem, true)}
                           </td>
                           <td className="py-2 px-3 whitespace-nowrap">
                             <StatusChip status={td.TrangThaiMoi} compact />
                           </td>
                           <td className="py-2 px-3 text-[#374151] whitespace-nowrap">
-                            {td.NguoiThucHien}
+                            {getNguoiDungHoTen(db.NGUOIDUNG, td.NguoiThucHien)}
                           </td>
-                          <td className="py-2 px-3 text-[#4B5563]">{td.GhiChu}</td>
+                          <td className="py-2 px-3 text-[#4B5563]">{td.GhiChu ?? ''}</td>
                         </tr>
                       ))
                     )}

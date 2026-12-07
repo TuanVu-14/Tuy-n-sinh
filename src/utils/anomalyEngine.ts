@@ -1,12 +1,13 @@
 import type { DatabaseState } from '../types/schema';
+import { getTinhName } from './schemaHelpers';
 
 export interface UnitIssueZScoreRow {
   MaDV: string;
   TenDV: string;
   Tinh: string;
   totalHoso: number;
-  missingCount: number; // CHO_BO_SUNG
-  rejectedCount: number; // TRA_LAI + DA_HUY
+  missingCount: number;
+  rejectedCount: number;
   issueCount: number;
   issueRatePercent: number;
   zScore: number;
@@ -20,13 +21,6 @@ export interface UnitAnomalySummary {
   flaggedCount: number;
 }
 
-/**
- * Tab "Phát hiện bất thường" — Phần 1:
- * Tính Z-score tỷ lệ hồ sơ thiếu giấy tờ / bị trả lại / hủy (CHO_BO_SUNG + TRA_LAI + DA_HUY)
- * theo từng đơn vị sơ tuyển (DONVI_ST).
- * - |z| >= 1.50 -> WARNING (cần kiểm tra quy trình sơ tuyển tại đơn vị)
- * - |z| >= 2.00 -> ANOMALY (bất thường thống kê rõ rệt)
- */
 export function computeUnitIssueZScores(
   db: DatabaseState,
   maDot?: string
@@ -37,14 +31,14 @@ export function computeUnitIssueZScores(
     const totalHoso = list.length;
     const missingCount = list.filter((h) => h.TrangThai === 'CHO_BO_SUNG').length;
     const rejectedCount = list.filter(
-      (h) => h.TrangThai === 'TRA_LAI' || h.TrangThai === 'DA_HUY'
+      (h) => h.TrangThai === 'TRA_LAI'
     ).length;
     const issueCount = missingCount + rejectedCount;
     const rate = totalHoso > 0 ? (issueCount / totalHoso) * 100 : 0;
     return {
       MaDV: dv.MaDV,
       TenDV: dv.TenDV,
-      Tinh: dv.Tinh,
+      Tinh: getTinhName(db.TINH, dv.MaTinh),
       totalHoso,
       missingCount,
       rejectedCount,
@@ -128,11 +122,9 @@ function areDatesNearOrEqual(d1: string, d2: string): { match: boolean; label: s
   const p1 = d1.split('-');
   const p2 = d2.split('-');
   if (p1.length === 3 && p2.length === 3 && p1[0] === p2[0]) {
-    // Hoán đổi ngày/tháng (VD 2008-03-08 vs 2008-08-03)
     if (p1[1] === p2[2] && p1[2] === p2[1]) {
       return { match: true, label: 'Đảo ngày/tháng sinh' };
     }
-    // Chênh lệch <= 3 ngày trong cùng tháng
     if (p1[1] === p2[1]) {
       const diff = Math.abs(Number(p1[2]) - Number(p2[2]));
       if (diff <= 3) {
@@ -157,21 +149,18 @@ export interface NearDuplicatePair {
   maDV2: string;
   tenTinh: string;
   nameDistance: number;
-  similarityScore: number; // 0..100
+  similarityScore: number;
   reason: string;
 }
 
-/**
- * Tab "Phát hiện bất thường" — Phần 2:
- * Phát hiện cặp thí sinh gần-trùng theo tổ hợp (Họ tên + Ngày sinh + Tỉnh),
- * kể cả khi khác số CCCD hoặc lệch dấu / sai chính tả 1–2 ký tự / đảo ngày-tháng.
- */
-export function detectNearDuplicateCandidates(db: DatabaseState): NearDuplicatePair[] {
+export function detectNearDuplicateCandidates(
+  db: DatabaseState,
+  maskedCccdMap?: Record<number, string>
+): NearDuplicatePair[] {
   const tsMap = new Map(db.THISINH_CB.map((t) => [t.MaTS, t]));
   const bmMap = new Map(db.THISINH_BM.map((b) => [b.MaTS, b]));
   const tinhMap = new Map(db.TINH.map((t) => [t.MaTinh, t.TenTinh]));
 
-  // Gom nhóm theo MaTinh để giảm độ phức tạp từ O(N^2) toàn bảng xuống theo từng tỉnh
   const byProvince = new Map<
     string,
     Array<{
@@ -195,7 +184,9 @@ export function detectNearDuplicateCandidates(db: DatabaseState): NearDuplicateP
       hoTen: ts.HoTen,
       normName: normalizeVietnameseName(ts.HoTen),
       ngaySinh: ts.NgaySinh,
-      cccdMasked: bm?.CCCD_Masked ?? '—',
+      cccdMasked:
+        maskedCccdMap?.[hs.MaTS] ??
+        (bm ? `Bam:${bm.SoCCCD_Bam.slice(0, 8)}…` : '—'),
     });
     byProvince.set(ts.MaTinh, list);
   }

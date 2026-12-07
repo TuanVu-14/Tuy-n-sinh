@@ -12,6 +12,8 @@ interface LoginScreenProps {
   nhomNds: NHOMND[];
   lockState: LoginLockState;
   systemDate: string;
+  schemaResetNotice?: string | null;
+  onDismissSchemaResetNotice?: () => void;
   onLogin: (
     username: string,
     password: string,
@@ -25,6 +27,8 @@ interface LoginScreenProps {
 export function LoginScreen({
   users,
   lockState,
+  schemaResetNotice,
+  onDismissSchemaResetNotice,
   onLogin,
   onUnlockDemo,
   onOpenPublicLookup,
@@ -73,13 +77,14 @@ export function LoginScreen({
 
   const handleQuickLogin = async (user: NGUOIDUNG) => {
     const pw = DEMO_PASSWORDS[user.TenDangNhap] ?? DEMO_DEFAULT_PASSWORD;
+    const demoCert = `PKI-BQP-2026-${user.MaND}`;
     setUsername(user.TenDangNhap);
     setPassword(pw);
-    setPkiSerial(user.MaChungThu);
+    setPkiSerial(demoCert);
     setUsePkiToken(true);
     setErrorMessage(null);
     setSubmitting(true);
-    const res = await onLogin(user.TenDangNhap, pw, true, user.MaChungThu);
+    const res = await onLogin(user.TenDangNhap, pw, true, demoCert);
     setSubmitting(false);
     if (!res.ok && res.error) {
       setErrorMessage(res.error);
@@ -87,6 +92,7 @@ export function LoginScreen({
     }
   };
 
+  const loginableUsers = users.filter((u) => u.MaND !== 0 && u.TrangThai === 1);
   const unlockAtText = lockState.lockedUntil ? formatTimestampVN(lockState.lockedUntil) : '';
 
   return (
@@ -95,6 +101,23 @@ export function LoginScreen({
       <div className="h-7 bg-[#E5E7EB] border-b border-[#D1D5DB] text-[#1F2937] px-4 flex items-center justify-center text-[12px] font-semibold tracking-wide">
         DỮ LIỆU GIẢ LẬP
       </div>
+      {schemaResetNotice && (
+        <div
+          role="status"
+          className="h-7 bg-[#ECFDF5] border-b border-[#6EE7B7] text-[#065F46] px-4 flex items-center justify-center gap-3 text-[12px] font-medium"
+        >
+          <span className="truncate">{schemaResetNotice}</span>
+          {onDismissSchemaResetNotice && (
+            <button
+              type="button"
+              onClick={onDismissSchemaResetNotice}
+              className="underline cursor-pointer"
+            >
+              Đóng
+            </button>
+          )}
+        </div>
+      )}
 
       <div className="flex-1 flex flex-col items-center justify-center px-4 py-8">
         <div className="w-full max-w-[420px] bg-white border border-[#E5E7EB] rounded-[6px] shadow-sm p-6">
@@ -256,7 +279,7 @@ export function LoginScreen({
         {/* 8 Demo Role Buttons */}
         <div className="w-full max-w-[760px] mt-5">
           <div className="flex flex-wrap items-center justify-center gap-2">
-            {users.slice(0, 8).map((user) => (
+            {loginableUsers.slice(0, 8).map((user) => (
               <button
                 key={user.MaND}
                 type="button"

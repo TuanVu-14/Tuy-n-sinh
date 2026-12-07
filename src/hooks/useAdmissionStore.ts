@@ -1,40 +1,55 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   DEFAULT_SYSTEM_DATE,
   DEMO_DEFAULT_PASSWORD,
+  INITIAL_LOCKED_MILESTONES,
   createSeedDatabaseAsync,
 } from '../data/seedData';
 import type {
-  ApprovalSignerInfo,
+  BANTIN_TB,
+  BANGIAO,
+  CANHBAO,
   CHITIEU,
+  CONGVAN,
   CutoffApprovalWorkflow,
+  DatabaseState,
   DIEMCHUAN,
   DIEMTHI,
   DOITUONG_UT,
   DONVI_ST,
   DOTTS,
-  DatabaseState,
+  GIAYBAO,
+  GioiTinh,
+  HanhDongNhatKy,
   HOSO,
   HOSO_GIAYTO,
-  HanhDongNhatKy,
   KEHOACH_MOC,
   KEHOACH_TIEPNHAN,
+  KETQUA_TS,
   KHUVUC_UT,
-  KetQuaKiemTra,
-  LoaiYeuCauThayDoi,
+  LOAIGIAYTO,
   LoginLockState,
-  MONTHI,
+  MaNhomId,
   MaNhomQuyen,
+  MilestoneLockRecord,
+  MONTHI,
   NGANH,
+  NGANH_TOHOP,
   NGUOIDUNG,
   NGUYENVONG,
   NHAPHOC,
   NHATKY,
+  NHIEMVU_TS,
   OfflineNhapHocPayload,
   OfflineSyncOperation,
+  PhanLoaiSucKhoe,
+  PHIEU_BOSUNG,
+  PHIEU_BOSUNG_CT,
+  PHUONGAN_DIEMCHUAN,
+  PHUONGAN_XT,
   SecurityAlertItem,
-  StepUpAuthVerification,
   SupplementalCallRequest,
+  THEODOI_HS,
   THISINH_BM,
   THISINH_CB,
   TINH,
@@ -45,35 +60,28 @@ import type {
   TrangThaiNguoiDung,
   YEUCAU_THAYDOI,
 } from '../types/schema';
-import { defaultHeTieuDoanForMajor } from '../types/schema';
+import { SCHEMA_VERSION } from '../types/schema';
 import {
-  applyOfflineOperationToServer,
-  checkUnsyncedOver24Hours,
-  createOfflineOperation,
-  generateUniqueOperationId,
-  resolveConflictSelection,
-  validateOfflineOperationPolicy,
-} from '../utils/offlineSyncEngine';
-import {
-  type CutoffPlan,
-  applyApprovedCutoffs,
-  canConfirmDualApproval,
+  applyCutoffSimulation,
   computeAdmissionScore,
   createDefaultCutoffWorkflow,
   deriveEnrollmentOutcome,
   getThamSoNumber,
   makeQuotaKey,
   validateBackupPayload,
+  type CutoffPlan,
 } from '../utils/admissionLogic';
 import {
-  BACKUP_SCHEMA_VERSION,
   createSignedBackupEnvelopeAsync,
   parseAndVerifyBackupEnvelopeAsync,
 } from '../utils/backupIntegrity';
 import {
+  AUDIT_GENESIS_HASH,
   SIMULATED_INTRANET_IP,
   computeAuditHashAsync,
+  computeFnBamHoSoAsync,
   computeIntegrityMac,
+  decryptAesGcm,
   encryptAesGcm,
   hashPasswordPbkdf2,
   hmacSha256Hex,
@@ -81,59 +89,116 @@ import {
   verifyPasswordPbkdf2,
 } from '../utils/crypto';
 import {
-  type DecisionColumnId,
-  type IntakeCandidateDraft,
   addDaysIso,
-  computeSupplementDeadline,
-  evaluateIntakeRulesAsync,
-  validateBatchDispatchCount,
+  evaluatePreliminaryDecisionTable,
+  validateCandidateIntake,
+  type DecisionColumnId,
 } from '../utils/intakeValidation';
 import {
+  approveBanTinTb,
+  assignReconTaskAsync,
+  buildWeeklyBulletinSummary,
+  createBanTinTb,
+  createEncryptedTinBaoAsync,
+  evaluateIntelligenceRules,
+  recordReconResultAsync,
+  runQuickProfileAuditChecksAsync,
+  scanSurveillanceCanhBaoAsync,
+} from '../utils/isrEngine';
+import {
+  applyOfflineOperationToServer,
+  checkUnsyncedOver24Hours,
+  createOfflineOperation,
+  formatRowVersionHex,
+  parseRowVersionNumber,
+  resolveConflictSelection,
+  validateOfflineOperationPolicy,
+} from '../utils/offlineSyncEngine';
+import { buildKqCongBoRows } from '../utils/publicLookupEngine';
+import { buildAdmissionNoticeQrPayload } from '../utils/qrLookup';
+import {
+  SESSION_TIMEOUT_MS,
   canApproveChangeRequest,
-  getPermissions,
+  canApproveIsrRuleWeight,
+  canAssignIsrTask,
   getRemainingLockSeconds,
   getSessionRemainingSeconds,
+  hasCerdPermission,
   isAccountExpiredByDate,
   isLoginLocked,
   isSessionExpired,
   recordFailedLogin,
   resetLoginLock,
+  toRoleCode,
+  toRoleId,
 } from '../utils/rbac';
 import {
-  type RunIsrVerificationError,
-  type RunIsrVerificationOptions,
-  type RunIsrVerificationResult,
-  aggregateIsrTongHopForDate,
-  runIsrVerificationAsync,
-  scanIsrCanhBaoAsync,
-} from '../utils/isrEngine';
+  findFlaggedVerificationHosos,
+  getCandidateVung,
+  nextAutoIncrementId,
+} from '../utils/schemaHelpers';
 import type { ReconciledMatchedRow } from '../utils/scoreImportEngine';
 import {
   BULK_EXPORT_ALERT_THRESHOLD,
   applyRetentionAnonymization,
   countTotalExportRecords,
   getLockedMilestoneForStatus,
+  isOffHoursTimestamp,
   simulateTamperOneAuditRow,
 } from '../utils/securityMonitor';
 import {
-  DEFAULT_CHUYEN_TRANGTHAI_HOPLE,
+  DEFAULT_SQL_BRIDGE_URL,
+  checkBridgeHealth,
+  callSqlKiemTraNhatKy,
+  pullDatabaseFromSqlServer,
+  pushDatabaseToSqlServer,
+  type BridgeHealthResult,
+  type BridgeVerifyAuditResult,
+  type DataSourceMode,
+} from '../utils/sqlBridgeClient';
+import {
+  appendTheoDoiOnly,
   buildSystemTimestamp,
   chuyenTrangThai,
   generateNextMaHS,
   nextSequentialCode,
 } from '../utils/stateMachine';
 
-const DB_STORAGE_KEY = 'mta_tsqs_db_v5';
-const PLANS_STORAGE_KEY = 'mta_tsqs_cutoff_plans_v2';
-const WORKFLOW_STORAGE_KEY = 'mta_tsqs_cutoff_workflow_v1';
-const SUPPLEMENTAL_STORAGE_KEY = 'mta_tsqs_supplemental_v1';
-const SESSION_STORAGE_KEY = 'mta_tsqs_session_v2';
-const LOCK_STORAGE_KEY = 'mta_tsqs_lock_v2';
-const SYSDATE_STORAGE_KEY = 'mta_tsqs_sysdate_v1';
-const SEC_ALERTS_STORAGE_KEY = 'mta_tsqs_sec_alerts_v1';
+const DB_STORAGE_KEY = 'mta_tsqs_db_v3';
+const LEGACY_DB_STORAGE_KEYS = [
+  'mta_tsqs_db_v5',
+  'mta_tsqs_db_v4',
+  'mta_tsqs_db_v2',
+  'mta_tsqs_db',
+];
+const LOCKED_MOCS_STORAGE_KEY = 'mta_tsqs_locked_mocs_v3';
+const SESSION_STORAGE_KEY = 'mta_tsqs_session_v3';
+const LOCK_STORAGE_KEY = 'mta_tsqs_login_lock_v3';
+const PLANS_STORAGE_KEY = 'mta_tsqs_cutoff_plans_v3';
+const WORKFLOW_STORAGE_KEY = 'mta_tsqs_cutoff_workflow_v3';
+const SUPPLEMENTAL_STORAGE_KEY = 'mta_tsqs_supplemental_calls_v3';
+const SYSDATE_STORAGE_KEY = 'mta_tsqs_system_date_v3';
+const SEC_ALERTS_STORAGE_KEY = 'mta_tsqs_security_alerts_v3';
+const OFFLINE_MODE_KEY = 'mta_tsqs_offline_mode_v3';
+const OFFLINE_QUEUE_KEY = 'mta_tsqs_offline_queue_v3';
+const OFFLINE_APPLIED_IDS_KEY = 'mta_tsqs_offline_applied_ids_v3';
+const OFFLINE_LAST_SYNC_KEY = 'mta_tsqs_offline_last_sync_v3';
+
+const SCHEMA_MIGRATION_NOTICE =
+  'Phát hiện dữ liệu phiên bản cũ — hệ thống đã tự khôi phục dữ liệu mẫu lược đồ v3 (65 bảng TUYENSINH_MTA).';
+
+const DEFAULT_MA_DVQL_BY_NGANH: Record<string, string> = {
+  CNTT: 'HE1',
+  ATTT: 'HE1',
+  KTDT: 'HE2',
+  DTVT: 'HE2',
+  TDH: 'HE2',
+  CKOT: 'HE3',
+  XDQD: 'HE3',
+};
 
 export interface ActiveSession {
-  MaND: string;
+  MaND: number;
   usedPkiToken: boolean;
   loggedInAt: string;
   lastActivityAt: number;
@@ -141,14 +206,14 @@ export interface ActiveSession {
 
 export interface ReceivedApplicationSummary {
   MaHS: string;
-  MaTS: string;
+  MaTS: number;
   HoTen: string;
   CCCD_Masked: string;
   MaDot: string;
   MaDV: string;
   SoCongVan: string;
   MaNganh: string;
-  ToHop: string;
+  MaToHop: string;
   DiemXetTuyen: number;
   TrangThai: TrangThaiHoSo;
   NgayNhan: string;
@@ -158,118 +223,109 @@ export interface ReceivedApplicationSummary {
   LyDo: string;
 }
 
-async function appendAuditAsync(
-  logs: NHATKY[],
-  maND: string,
-  hanhDong: HanhDongNhatKy,
-  tenBang: string,
-  maBanGhi: string,
-  giaTriCu: string,
-  giaTriMoi: string,
-  thoiGian: string
-): Promise<NHATKY[]> {
-  const prevHash = logs.length > 0 ? logs[logs.length - 1].MaBam : 'GENESIS';
-  const MaNK = nextSequentialCode(
-    logs.map((l) => l.MaNK),
-    'NK',
-    4
-  );
-  const base: Omit<NHATKY, 'MaBam'> = {
-    MaNK,
-    MaND: maND,
-    ThoiGian: thoiGian,
-    HanhDong: hanhDong,
-    TenBang: tenBang,
-    MaBanGhi: maBanGhi,
-    GiaTriCu: giaTriCu,
-    GiaTriMoi: giaTriMoi,
-    DiaChiIP: SIMULATED_INTRANET_IP,
-  };
-  const MaBam = await computeAuditHashAsync(prevHash, base);
-  return [...logs, { ...base, MaBam }];
+interface StoredDbWrapper {
+  schemaVersion: number;
+  db: DatabaseState;
 }
 
-function migrateCachedDb(parsed: DatabaseState): DatabaseState {
-  const hasReminderParam = parsed.THAMSO.some(
-    (t) => t.MaThamSo === 'NGUONG_NHAC_HAN_BO_SUNG_NGAY'
-  );
-  const nextThamSo = hasReminderParam
-    ? parsed.THAMSO
-    : [
-        ...parsed.THAMSO,
-        {
-          MaThamSo: 'NGUONG_NHAC_HAN_BO_SUNG_NGAY',
-          TenThamSo: 'Ngưỡng nhắc trước hạn bổ sung hồ sơ (CN2.4)',
-          GiaTri: '2',
-          KieuDuLieu: 'number' as const,
-          DonVi: 'ngày',
-          MoTa: 'Bật nhắc nhở tự động khi hồ sơ CHO_BO_SUNG còn từ 0 đến 2 ngày trước hạn bổ sung (HanBoSung).',
-        },
-      ];
-  const hosoMap = new Map(parsed.HOSO.map((h) => [h.MaHS, h]));
-
-  // Đảm bảo danh mục chuyển trạng thái hợp lệ có các cặp -> DA_HUY (hủy hồ sơ không xóa vật lý)
-  const existingPairs = new Set(
-    parsed.CHUYEN_TRANGTHAI_HOPLE.map((t) => `${t.TrangThaiTu}::${t.TrangThaiDen}`)
-  );
-  const mergedTransitions = [...parsed.CHUYEN_TRANGTHAI_HOPLE];
-  for (const defT of DEFAULT_CHUYEN_TRANGTHAI_HOPLE) {
-    if (!existingPairs.has(`${defT.TrangThaiTu}::${defT.TrangThaiDen}`)) {
-      mergedTransitions.push(defT);
-    }
-  }
-
-  // Backfill DaKhoa cho KEHOACH_MOC và NguoiGuiMaND cho YEUCAU_THAYDOI
-  const userByName = new Map(parsed.NGUOIDUNG.map((u) => [u.HoTen.trim().toLowerCase(), u.MaND]));
-
-  return {
-    ...parsed,
-    THAMSO: nextThamSo,
-    CHUYEN_TRANGTHAI_HOPLE: mergedTransitions,
-    KEHOACH_MOC: parsed.KEHOACH_MOC.map((m) =>
-      m.DaKhoa === undefined
-        ? {
-            ...m,
-            DaKhoa: m.MaMoc === 'MOC01',
-            KhoaLuc: m.MaMoc === 'MOC01' ? '2026-05-15 17:30' : undefined,
-            NguoiKhoa: m.MaMoc === 'MOC01' ? 'Thiếu tướng Nguyễn Văn Hùng' : undefined,
-          }
-        : m
-    ),
-    YEUCAU_THAYDOI: parsed.YEUCAU_THAYDOI.map((y) => ({
-      ...y,
-      NguoiGuiMaND: y.NguoiGuiMaND ?? userByName.get(y.NguoiGui.trim().toLowerCase()),
-    })),
-    CHITIEU: parsed.CHITIEU.map((c) => ({
-      ...c,
-      SoQuyetDinh: c.SoQuyetDinh ?? '184/QĐ-BQP',
-    })),
-    HOSO: parsed.HOSO.map((h) =>
-      h.TrangThai === 'CHO_BO_SUNG' && !h.HanBoSung
-        ? { ...h, HanBoSung: addDaysIso(h.NgayNhan, 5) }
-        : h
-    ),
-    NHAPHOC: parsed.NHAPHOC.map((n) => ({
-      ...n,
-      HeTieuDoan:
-        n.HeTieuDoan ?? defaultHeTieuDoanForMajor(hosoMap.get(n.MaHS)?.MaNganh ?? 'CNTT'),
-      PhienBan: n.PhienBan ?? 1,
-    })),
-  };
-}
-
-function loadCachedDbSync(): DatabaseState | null {
+function loadCachedDbSync(): { db: DatabaseState | null; migratedFromLegacy: boolean } {
   try {
+    let foundLegacy = false;
+    for (const oldKey of LEGACY_DB_STORAGE_KEYS) {
+      if (localStorage.getItem(oldKey) !== null) {
+        foundLegacy = true;
+        localStorage.removeItem(oldKey);
+      }
+    }
+
     const raw = localStorage.getItem(DB_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (validateBackupPayload(parsed)) {
-      return migrateCachedDb(parsed);
+    if (!raw) {
+      return { db: null, migratedFromLegacy: foundLegacy };
+    }
+
+    const parsed = JSON.parse(raw) as Partial<StoredDbWrapper>;
+    if (
+      parsed &&
+      typeof parsed === 'object' &&
+      parsed.schemaVersion === SCHEMA_VERSION &&
+      parsed.db &&
+      validateBackupPayload(parsed.db)
+    ) {
+      return { db: parsed.db, migratedFromLegacy: foundLegacy };
+    }
+
+    localStorage.removeItem(DB_STORAGE_KEY);
+    return { db: null, migratedFromLegacy: true };
+  } catch {
+    return { db: null, migratedFromLegacy: false };
+  }
+}
+
+function saveDbToStorage(db: DatabaseState): void {
+  try {
+    const wrapper: StoredDbWrapper = {
+      schemaVersion: SCHEMA_VERSION,
+      db,
+    };
+    localStorage.setItem(DB_STORAGE_KEY, JSON.stringify(wrapper));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function loadInitialLockedMilestones(): MilestoneLockRecord[] {
+  try {
+    const raw = localStorage.getItem(LOCKED_MOCS_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed as MilestoneLockRecord[];
     }
   } catch {
-    // Fallback to async seed
+    // Ignore
   }
-  return null;
+  return INITIAL_LOCKED_MILESTONES;
+}
+
+function loadInitialSystemDate(): string {
+  try {
+    const raw = localStorage.getItem(SYSDATE_STORAGE_KEY);
+    if (raw && /^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
+  } catch {
+    // Ignore
+  }
+  return DEFAULT_SYSTEM_DATE;
+}
+
+function loadInitialSession(systemDate: string): ActiveSession | null {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('autostart') === '1') {
+      return {
+        MaND: 4,
+        usedPkiToken: true,
+        loggedInAt: buildSystemTimestamp(systemDate),
+        lastActivityAt: Date.now(),
+      };
+    }
+    const raw = localStorage.getItem(SESSION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<ActiveSession>;
+    if (typeof parsed.MaND !== 'number' || parsed.MaND <= 0) return null;
+    const lastAct =
+      typeof parsed.lastActivityAt === 'number' ? parsed.lastActivityAt : Date.now();
+    if (isSessionExpired(lastAct)) {
+      localStorage.removeItem(SESSION_STORAGE_KEY);
+      return null;
+    }
+    return {
+      MaND: parsed.MaND,
+      usedPkiToken: Boolean(parsed.usedPkiToken),
+      loggedInAt: parsed.loggedInAt ?? buildSystemTimestamp(systemDate),
+      lastActivityAt: lastAct,
+    };
+  } catch {
+    return null;
+  }
 }
 
 function loadInitialWorkflows(): Record<string, CutoffApprovalWorkflow> {
@@ -300,47 +356,6 @@ function loadInitialSupplementals(): SupplementalCallRequest[] {
   return [];
 }
 
-function loadInitialSystemDate(): string {
-  try {
-    const raw = localStorage.getItem(SYSDATE_STORAGE_KEY);
-    if (raw && /^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
-  } catch {
-    // Ignore
-  }
-  return DEFAULT_SYSTEM_DATE;
-}
-
-function loadInitialSession(systemDate: string): ActiveSession | null {
-  try {
-    const params = new URLSearchParams(window.location.search);
-    if (params.get('autostart') === '1') {
-      return {
-        MaND: 'ND004', // Lãnh đạo HĐTS
-        usedPkiToken: true,
-        loggedInAt: buildSystemTimestamp(systemDate),
-        lastActivityAt: Date.now(),
-      };
-    }
-    const raw = localStorage.getItem(SESSION_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<ActiveSession>;
-    if (!parsed.MaND) return null;
-    const lastAct = typeof parsed.lastActivityAt === 'number' ? parsed.lastActivityAt : Date.now();
-    if (isSessionExpired(lastAct)) {
-      localStorage.removeItem(SESSION_STORAGE_KEY);
-      return null;
-    }
-    return {
-      MaND: parsed.MaND,
-      usedPkiToken: Boolean(parsed.usedPkiToken),
-      loggedInAt: parsed.loggedInAt ?? buildSystemTimestamp(systemDate),
-      lastActivityAt: lastAct,
-    };
-  } catch {
-    return null;
-  }
-}
-
 function loadInitialRuntimeAlerts(): SecurityAlertItem[] {
   try {
     const raw = localStorage.getItem(SEC_ALERTS_STORAGE_KEY);
@@ -365,21 +380,43 @@ function loadInitialLock(): LoginLockState {
 }
 
 function buildDefaultPlansFromDb(db: DatabaseState): CutoffPlan[] {
+  const plans: CutoffPlan[] = [];
+  const paList = db.PHUONGAN_XT.filter((p) => p.MaDot === 'DOT2026').slice(0, 3);
+  if (paList.length > 0) {
+    paList.forEach((pa, idx) => {
+      const cutoffs: Record<string, number> = {};
+      db.PHUONGAN_DIEMCHUAN.filter((ct) => ct.MaPA === pa.MaPA).forEach((ct) => {
+        cutoffs[makeQuotaKey(ct.MaNganh, ct.MaVung, ct.GioiTinh)] = ct.Diem;
+      });
+      plans.push({
+        slot: ((idx + 1) as 1 | 2 | 3),
+        maPA: pa.MaPA,
+        tenPhuongAn: pa.TenPA,
+        maDot: pa.MaDot,
+        createdAt: pa.NgayChay,
+        createdBy: pa.NguoiChay,
+        ghiChu: '',
+        trangThai: pa.TrangThai === 'DA_CHON' ? 'DA_DUYET' : 'DU_KIEN',
+        cutoffs,
+      });
+    });
+    return plans;
+  }
+
   const cutoffs: Record<string, number> = {};
   for (const dc of db.DIEMCHUAN.filter((d) => d.MaDot === 'DOT2026')) {
-    cutoffs[makeQuotaKey(dc.MaNganh, dc.MaVung, dc.GioiTinh)] = dc.DiemChuan;
+    cutoffs[makeQuotaKey(dc.MaNganh, dc.MaVung, dc.GioiTinh)] = dc.Diem;
   }
   return [
     {
       slot: 1,
+      maPA: 1,
       tenPhuongAn: 'Phương án 1',
       maDot: 'DOT2026',
-      createdAt: '2026-08-15 10:12',
-      createdBy: 'Thiếu tá Phạm Thị Lan',
-      ghiChu: 'Phương án đề xuất tự động bám sát chỉ tiêu gốc DOT2026',
-      trangThai: db.DIEMCHUAN.some(
-        (d) => d.MaDot === 'DOT2026' && d.TrangThai === 'DA_DUYET'
-      )
+      createdAt: '2026-08-15 10:12:00',
+      createdBy: 3,
+      ghiChu: 'Phương án bám sát chỉ tiêu gốc DOT2026',
+      trangThai: db.DIEMCHUAN.some((d) => d.MaDot === 'DOT2026' && d.TrangThai === 'DA_DUYET')
         ? 'DA_DUYET'
         : 'DU_KIEN',
       cutoffs,
@@ -402,26 +439,114 @@ function loadInitialPlans(initialDb: DatabaseState | null): CutoffPlan[] {
   return initialDb ? buildDefaultPlansFromDb(initialDb) : [];
 }
 
+async function appendAuditAsync(
+  logs: NHATKY[],
+  maND: number,
+  hanhDong: HanhDongNhatKy,
+  tenBang: string,
+  maBanGhi: string,
+  giaTriCu: string,
+  giaTriMoi: string,
+  thoiGian: string
+): Promise<NHATKY[]> {
+  const prevHash = logs.length > 0 ? logs[logs.length - 1].MaBam : AUDIT_GENESIS_HASH;
+  const MaNK = nextAutoIncrementId(logs.map((l) => l.MaNK));
+  const normalizedTs =
+    thoiGian.length === 23
+      ? thoiGian
+      : thoiGian.length === 19
+        ? `${thoiGian}.000`
+        : thoiGian.length === 16
+          ? `${thoiGian}:00.000`
+          : `${thoiGian.slice(0, 10)} 08:00:00.000`;
+  const base: Omit<NHATKY, 'MaBam'> = {
+    MaNK,
+    MaND: maND,
+    ThoiGian: normalizedTs,
+    HanhDong: hanhDong,
+    TenBang: tenBang,
+    MaBanGhi: maBanGhi,
+    GiaTriCu: giaTriCu,
+    GiaTriMoi: giaTriMoi,
+    DiaChiIP: SIMULATED_INTRANET_IP,
+  };
+  const MaBam = await computeAuditHashAsync(prevHash, base);
+  return [...logs, { ...base, MaBam }];
+}
+
+function ensureCongVanRow(
+  existing: CONGVAN[],
+  maDV: string,
+  soCongVan: string,
+  ngayGui: string,
+  soHoSo: number,
+  maDot: string = 'DOT2026',
+  nguoiNhap: number = 2
+): CONGVAN[] {
+  const cleanSo = soCongVan.trim() || `CV-${maDV}-001`;
+  const found = existing.find((c) => c.MaDV === maDV && c.SoCongVan === cleanSo);
+  if (found) {
+    return existing.map((c) =>
+      c.MaDV === maDV && c.SoCongVan === cleanSo
+        ? { ...c, SoHoSoGhiTrongCV: c.SoHoSoGhiTrongCV + soHoSo }
+        : c
+    );
+  }
+  return [
+    ...existing,
+    {
+      MaDV: maDV,
+      SoCongVan: cleanSo,
+      MaDot: maDot,
+      NgayCongVan: ngayGui,
+      SoHoSoGhiTrongCV: soHoSo,
+      NguoiNhap: nguoiNhap,
+      ThoiGianNhap: `${ngayGui} 08:30:00`,
+    },
+  ];
+}
+
 export function useAdmissionStore() {
+  const initialCacheRef = useRef<{ db: DatabaseState | null; migratedFromLegacy: boolean } | null>(
+    null
+  );
+  if (initialCacheRef.current === null) {
+    initialCacheRef.current = loadCachedDbSync();
+  }
+
   const [systemDate, setSystemDateState] = useState<string>(loadInitialSystemDate);
-  const [db, setDb] = useState<DatabaseState | null>(loadCachedDbSync);
-  const [isInitializing, setIsInitializing] = useState<boolean>(() => loadCachedDbSync() === null);
+  const [db, setDb] = useState<DatabaseState | null>(initialCacheRef.current.db);
+  const [isInitializing, setIsInitializing] = useState<boolean>(
+    () => initialCacheRef.current?.db === null
+  );
+  const [schemaResetNotice, setSchemaResetNotice] = useState<string | null>(() =>
+    initialCacheRef.current?.migratedFromLegacy ? SCHEMA_MIGRATION_NOTICE : null
+  );
+  const [lockedMilestones, setLockedMilestones] = useState<MilestoneLockRecord[]>(
+    loadInitialLockedMilestones
+  );
+  const [maskedCccdMap, setMaskedCccdMap] = useState<Record<number, string>>({});
+
   const [cutoffPlans, setCutoffPlans] = useState<CutoffPlan[]>(() =>
-    loadInitialPlans(loadCachedDbSync())
+    loadInitialPlans(initialCacheRef.current?.db ?? null)
   );
   const [cutoffWorkflows, setCutoffWorkflows] = useState<
     Record<string, CutoffApprovalWorkflow>
   >(loadInitialWorkflows);
+  const [supplementalRequests, setSupplementalRequests] = useState<SupplementalCallRequest[]>(
+    loadInitialSupplementals
+  );
+
   const [isOfflineMode, setIsOfflineMode] = useState<boolean>(() => {
     try {
-      return localStorage.getItem('mta_tsqs_offline_mode_v1') === '1';
+      return localStorage.getItem(OFFLINE_MODE_KEY) === '1';
     } catch {
       return false;
     }
   });
   const [offlineQueue, setOfflineQueue] = useState<OfflineSyncOperation[]>(() => {
     try {
-      const raw = localStorage.getItem('mta_tsqs_offline_queue_v1');
+      const raw = localStorage.getItem(OFFLINE_QUEUE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed)) return parsed as OfflineSyncOperation[];
@@ -431,9 +556,9 @@ export function useAdmissionStore() {
     }
     return [];
   });
-  const [appliedOperationIds, setAppliedOperationIds] = useState<string[]>(() => {
+  const [appliedOfflineOpIds, setAppliedOfflineOpIds] = useState<string[]>(() => {
     try {
-      const raw = localStorage.getItem('mta_tsqs_applied_op_ids_v1');
+      const raw = localStorage.getItem(OFFLINE_APPLIED_IDS_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed)) return parsed as string[];
@@ -445,52 +570,50 @@ export function useAdmissionStore() {
   });
   const [lastSyncedAtMs, setLastSyncedAtMs] = useState<number>(() => {
     try {
-      const raw = localStorage.getItem('mta_tsqs_last_synced_ms_v1');
-      if (raw) {
-        const n = Number(raw);
-        if (Number.isFinite(n) && n > 0) return n;
-      }
+      const raw = localStorage.getItem(OFFLINE_LAST_SYNC_KEY);
+      const num = raw ? Number(raw) : NaN;
+      if (Number.isFinite(num) && num > 0) return num;
     } catch {
       // Ignore
     }
     return Date.now();
   });
-  const [supplementalRequests, setSupplementalRequests] = useState<
-    SupplementalCallRequest[]
-  >(loadInitialSupplementals);
+
+  // Optional SQL Server local bridge (OFF by default)
+  const [dataSourceMode, setDataSourceMode] = useState<DataSourceMode>('BROWSER');
+  const [sqlBridgeUrl, setSqlBridgeUrl] = useState<string>(DEFAULT_SQL_BRIDGE_URL);
+  const [sqlBridgeHealth, setSqlBridgeHealth] = useState<BridgeHealthResult | null>(null);
+  const [sqlBridgeAuditVerify, setSqlBridgeAuditVerify] = useState<BridgeVerifyAuditResult | null>(null);
+  const [sqlBridgeBusy, setSqlBridgeBusy] = useState<boolean>(false);
+  const [sqlBridgeMessage, setSqlBridgeMessage] = useState<string | null>(null);
+
   const [session, setSession] = useState<ActiveSession | null>(() =>
     loadInitialSession(loadInitialSystemDate())
   );
-  const [lockState, setLockState] = useState<LoginLockState>(loadInitialLock);
   const [isSessionLocked, setIsSessionLocked] = useState<boolean>(false);
+  const [sessionRemainingSeconds, setSessionRemainingSeconds] = useState<number>(
+    Math.floor(SESSION_TIMEOUT_MS / 1000)
+  );
   const [runtimeAlerts, setRuntimeAlerts] = useState<SecurityAlertItem[]>(loadInitialRuntimeAlerts);
-  const [sessionRemainingSeconds, setSessionRemainingSeconds] = useState<number>(900);
-  const [isAuditTamperedDemo, setIsAuditTamperedDemo] = useState<boolean>(false);
-  const cleanAuditSnapshotRef = useRef<NHATKY[] | null>(null);
+  const [cleanLogsBackup, setCleanLogsBackup] = useState<NHATKY[] | null>(null);
+  const [lockState, setLockState] = useState<LoginLockState>(loadInitialLock);
   const [toast, setToast] = useState<{
     type: 'success' | 'error' | 'info';
     message: string;
   } | null>(null);
 
-  // Async Web Crypto seed bootstrap on first run (when localStorage v4 is absent)
+  // Initialize fresh v3 seed database when cache is missing/outdated
   useEffect(() => {
     if (db !== null) return;
     let cancelled = false;
-    createSeedDatabaseAsync()
-      .then((fresh) => {
-        if (cancelled) return;
-        setDb(fresh);
-        setCutoffPlans(buildDefaultPlansFromDb(fresh));
-        setIsInitializing(false);
-        try {
-          localStorage.setItem(DB_STORAGE_KEY, JSON.stringify(fresh));
-        } catch {
-          // Ignore quota errors
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setIsInitializing(false);
-      });
+    createSeedDatabaseAsync().then((seed) => {
+      if (cancelled) return;
+      setDb(seed);
+      setCutoffPlans(buildDefaultPlansFromDb(seed));
+      setLockedMilestones(INITIAL_LOCKED_MILESTONES);
+      setIsInitializing(false);
+      saveDbToStorage(seed);
+    });
     return () => {
       cancelled = true;
     };
@@ -498,23 +621,44 @@ export function useAdmissionStore() {
 
   useEffect(() => {
     if (!db) return;
-    try {
-      localStorage.setItem(DB_STORAGE_KEY, JSON.stringify(db));
-    } catch {
-      // Ignore quota errors
-    }
+    saveDbToStorage(db);
   }, [db]);
 
+  // Compute masked CCCD map from encrypted THISINH_BM.SoCCCD_MaHoa
+  useEffect(() => {
+    if (!db) return;
+    let cancelled = false;
+    Promise.all(
+      db.THISINH_BM.map(async (bm) => {
+        if (bm.SoCCCD_MaHoa === 'ANONYMIZED_BY_RETENTION_POLICY') {
+          return [bm.MaTS, '************'] as const;
+        }
+        const plain = await decryptAesGcm(bm.SoCCCD_MaHoa);
+        return [bm.MaTS, maskCCCD(plain)] as const;
+      })
+    ).then((entries) => {
+      if (cancelled) return;
+      const next: Record<number, string> = {};
+      for (const [maTS, masked] of entries) {
+        next[maTS] = masked;
+      }
+      setMaskedCccdMap(next);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [db?.THISINH_BM]);
+
+  // Persist auxiliary states
   useEffect(() => {
     try {
-      localStorage.setItem(SYSDATE_STORAGE_KEY, systemDate);
+      localStorage.setItem(LOCKED_MOCS_STORAGE_KEY, JSON.stringify(lockedMilestones));
     } catch {
       // Ignore
     }
-  }, [systemDate]);
+  }, [lockedMilestones]);
 
   useEffect(() => {
-    if (cutoffPlans.length === 0) return;
     try {
       localStorage.setItem(PLANS_STORAGE_KEY, JSON.stringify(cutoffPlans));
     } catch {
@@ -532,14 +676,59 @@ export function useAdmissionStore() {
 
   useEffect(() => {
     try {
-      localStorage.setItem(
-        SUPPLEMENTAL_STORAGE_KEY,
-        JSON.stringify(supplementalRequests)
-      );
+      localStorage.setItem(SUPPLEMENTAL_STORAGE_KEY, JSON.stringify(supplementalRequests));
     } catch {
       // Ignore
     }
   }, [supplementalRequests]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(SYSDATE_STORAGE_KEY, systemDate);
+    } catch {
+      // Ignore
+    }
+  }, [systemDate]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(SEC_ALERTS_STORAGE_KEY, JSON.stringify(runtimeAlerts));
+    } catch {
+      // Ignore
+    }
+  }, [runtimeAlerts]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(OFFLINE_MODE_KEY, isOfflineMode ? '1' : '0');
+    } catch {
+      // Ignore
+    }
+  }, [isOfflineMode]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(offlineQueue));
+    } catch {
+      // Ignore
+    }
+  }, [offlineQueue]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(OFFLINE_APPLIED_IDS_KEY, JSON.stringify(appliedOfflineOpIds));
+    } catch {
+      // Ignore
+    }
+  }, [appliedOfflineOpIds]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(OFFLINE_LAST_SYNC_KEY, String(lastSyncedAtMs));
+    } catch {
+      // Ignore
+    }
+  }, [lastSyncedAtMs]);
 
   useEffect(() => {
     try {
@@ -561,196 +750,199 @@ export function useAdmissionStore() {
     }
   }, [lockState]);
 
+  const currentUser: NGUOIDUNG | null = useMemo(() => {
+    if (!db || !session) return null;
+    const u = db.NGUOIDUNG.find((x) => x.MaND === session.MaND);
+    if (!u || u.TrangThai !== 1 || u.MaND === 0) return null;
+    return u;
+  }, [db, session]);
+
+  const accountExpiry = useMemo(() => {
+    if (!currentUser) return { expired: false, reason: null };
+    return isAccountExpiredByDate(currentUser, systemDate);
+  }, [currentUser, systemDate]);
+
+  // 15-minute inactivity timer
   useEffect(() => {
-    try {
-      localStorage.setItem(SEC_ALERTS_STORAGE_KEY, JSON.stringify(runtimeAlerts));
-    } catch {
-      // Ignore
+    if (!session) {
+      setIsSessionLocked(false);
+      return;
     }
-  }, [runtimeAlerts]);
+    const touchActivity = () => {
+      setSession((prev) => {
+        if (!prev) return prev;
+        if (Date.now() - prev.lastActivityAt < 10_000) return prev;
+        return { ...prev, lastActivityAt: Date.now() };
+      });
+    };
+    const events: (keyof WindowEventMap)[] = ['mousedown', 'keydown', 'scroll', 'touchstart'];
+    events.forEach((ev) => window.addEventListener(ev, touchActivity, { passive: true }));
+
+    const timer = window.setInterval(() => {
+      setSession((prev) => {
+        if (!prev) return prev;
+        const rem = getSessionRemainingSeconds(prev.lastActivityAt);
+        setSessionRemainingSeconds(rem);
+        if (isSessionExpired(prev.lastActivityAt)) {
+          setIsSessionLocked(true);
+        }
+        return prev;
+      });
+    }, 1000);
+
+    return () => {
+      events.forEach((ev) => window.removeEventListener(ev, touchActivity));
+      window.clearInterval(timer);
+    };
+  }, [session?.MaND]);
 
   const notify = useCallback((type: 'success' | 'error' | 'info', message: string) => {
     setToast({ type, message });
   }, []);
 
-  const pushRuntimeAlert = useCallback((alert: SecurityAlertItem) => {
-    setRuntimeAlerts((prev) => [alert, ...prev].slice(0, 50));
+  const dismissSchemaResetNotice = useCallback(() => {
+    setSchemaResetNotice(null);
   }, []);
 
-  useEffect(() => {
-    if (!toast) return;
-    const timer = window.setTimeout(() => setToast(null), 3000);
-    return () => window.clearTimeout(timer);
-  }, [toast]);
+  const pushRuntimeAlert = useCallback((alert: SecurityAlertItem) => {
+    setRuntimeAlerts((prev) => [alert, ...prev.filter((a) => a.id !== alert.id)].slice(0, 50));
+  }, []);
 
   const setSystemDate = useCallback(
-    (nextDate: string) => {
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(nextDate)) return;
-      setSystemDateState(nextDate);
-      notify('info', `Đã chuyển Ngày hệ thống (giả lập) sang ${nextDate}.`);
+    async (newDate: string) => {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(newDate)) {
+        notify('error', 'Ngày hệ thống phải theo định dạng YYYY-MM-DD.');
+        return;
+      }
+      const prevDate = systemDate;
+      setSystemDateState(newDate);
+      if (db && currentUser) {
+        const nextLogs = await appendAuditAsync(
+          db.NHATKY,
+          currentUser.MaND,
+          'UPDATE',
+          'THAMSO',
+          'SYSTEM_DATE',
+          JSON.stringify({ systemDate: prevDate }),
+          JSON.stringify({ systemDate: newDate }),
+          buildSystemTimestamp(newDate, true)
+        );
+        setDb({ ...db, NHATKY: nextLogs });
+      }
+      notify('info', `Đã cập nhật Ngày hệ thống (giả lập): ${newDate}`);
     },
-    [notify]
+    [currentUser, db, notify, systemDate]
   );
 
-  const currentUser: NGUOIDUNG | null =
-    session && db ? db.NGUOIDUNG.find((u) => u.MaND === session.MaND) ?? null : null;
+  // Audit VIEW logger (bắt buộc khi xem DAUHIEU_NGHIVAN / BANTIN_TB)
+  const logAuditView = useCallback(
+    async (tenBang: string, maBanGhi: string, detail?: string) => {
+      if (!db || !currentUser) return;
+      const ts = buildSystemTimestamp(systemDate, true);
+      const nextLogs = await appendAuditAsync(
+        db.NHATKY,
+        currentUser.MaND,
+        'VIEW',
+        tenBang,
+        maBanGhi,
+        '{}',
+        JSON.stringify({ action: 'VIEW', detail: detail ?? `${tenBang}#${maBanGhi}` }),
+        ts
+      );
+      setDb((prev) => (prev ? { ...prev, NHATKY: nextLogs } : prev));
+    },
+    [currentUser, db, systemDate]
+  );
 
-  const accountExpiry = currentUser
-    ? isAccountExpiredByDate(currentUser, systemDate)
-    : { expired: false, reason: null };
-
-  // Theo dõi phiên 15 phút không hoạt động (tự động gia hạn khi click/keydown, hết hạn tự đăng xuất)
-  useEffect(() => {
-    if (!session) {
-      setSessionRemainingSeconds(900);
-      return;
-    }
-
-    let lastTouch = Date.now();
-    const touchActivity = () => {
-      const now = Date.now();
-      if (now - lastTouch < 8000) return;
-      lastTouch = now;
-      setSession((prev) => (prev ? { ...prev, lastActivityAt: now } : null));
-    };
-
-    window.addEventListener('click', touchActivity);
-    window.addEventListener('keydown', touchActivity);
-
-    const interval = window.setInterval(() => {
-      const now = Date.now();
-      const remaining = getSessionRemainingSeconds(session.lastActivityAt, now);
-      setSessionRemainingSeconds(remaining);
-      if (isSessionExpired(session.lastActivityAt, now)) {
-        setIsSessionLocked(true);
-      }
-    }, 5000);
-
-    setSessionRemainingSeconds(getSessionRemainingSeconds(session.lastActivityAt));
-
-    return () => {
-      window.removeEventListener('click', touchActivity);
-      window.removeEventListener('keydown', touchActivity);
-      window.clearInterval(interval);
-    };
-  }, [session, notify]);
-
-  // Đăng nhập xác thực mật khẩu PBKDF2 thật + kiểm tra HieuLucTu..HieuLucDen + SoLanSai/KhoaDen
+  // ============================================================================
+  // AUTH & SESSION
+  // ============================================================================
   const login = useCallback(
     async (
       username: string,
       password: string,
       usePkiToken: boolean,
-      pkiSerialInput?: string
+      _pkiSerial?: string
     ): Promise<{ ok: true; user: NGUOIDUNG } | { ok: false; error: string }> => {
-      if (!db) {
-        return { ok: false, error: 'Hệ thống đang khởi tạo dữ liệu mật mã, vui lòng thử lại sau giây lát.' };
-      }
-
-      const maxAttempts = getThamSoNumber(db.THAMSO, 'SO_LAN_SAI_MAT_KHAU_TOI_DA', 5);
-      const lockSec = getThamSoNumber(db.THAMSO, 'THOI_GIAN_KHOA_DANG_NHAP_GIAY', 120);
-      const now = Date.now();
-
-      if (isLoginLocked(lockState, now)) {
-        const remain = getRemainingLockSeconds(lockState, now);
+      if (!db) return { ok: false, error: 'Đang khởi tạo CSDL Schema v3...' };
+      if (isLoginLocked(lockState)) {
+        const remainingSeconds = getRemainingLockSeconds(lockState);
         return {
           ok: false,
-          error: `Đăng nhập đang bị tạm khóa do nhập sai ${maxAttempts} lần liên tiếp. Vui lòng thử lại sau ${remain} giây.`,
+          error: `Tài khoản đang bị tạm khóa do nhập sai 5 lần liên tiếp. Thử lại sau ${remainingSeconds} giây.`,
         };
       }
 
-      const trimmedUser = username.trim();
+      const trimmedUser = username.trim().toLowerCase();
       const user = db.NGUOIDUNG.find(
-        (u) => u.TenDangNhap.toLowerCase() === trimmedUser.toLowerCase()
+        (u) => u.TenDangNhap.toLowerCase() === trimmedUser && u.MaND !== 0
       );
 
       if (!user) {
-        const nextLock = recordFailedLogin(lockState, now, maxAttempts, lockSec * 1000);
+        const nextLock = recordFailedLogin(lockState);
         setLockState(nextLock);
-        const left = Math.max(0, maxAttempts - nextLock.failedAttempts);
+        return { ok: false, error: 'Tên đăng nhập không tồn tại trong bảng NGUOIDUNG.' };
+      }
+
+      if (user.TrangThai !== 1) {
         return {
           ok: false,
-          error:
-            nextLock.lockedUntil !== null
-              ? `Đã nhập sai ${maxAttempts} lần liên tiếp. Chức năng đăng nhập bị khóa tạm thời trong ${lockSec} giây.`
-              : `Tên đăng nhập hoặc mật khẩu không chính xác (còn ${left} lần thử trước khi khóa tạm thời).`,
+          error: `Tài khoản "${user.TenDangNhap}" đang bị vô hiệu hóa (TrangThai=0).`,
         };
       }
 
-      if (user.TrangThai === 'TamKhoa') {
-        return {
-          ok: false,
-          error: `Tài khoản "${user.TenDangNhap}" hiện đang ở trạng thái Tạm khóa bởi Quản trị hệ thống.`,
-        };
-      }
-
-      if (user.KhoaDen && new Date(user.KhoaDen).getTime() > now) {
-        const remainUser = Math.ceil((new Date(user.KhoaDen).getTime() - now) / 1000);
-        return {
-          ok: false,
-          error: `Tài khoản "${user.TenDangNhap}" đang bị khóa tạm thời (KhoaDen). Vui lòng thử lại sau ${remainUser} giây.`,
-        };
-      }
-
-      if (systemDate < user.HieuLucTu || systemDate > user.HieuLucDen) {
-        return {
-          ok: false,
-          error: `Tài khoản "${user.TenDangNhap}" ngoài thời hạn hiệu lực (${user.HieuLucTu} – ${user.HieuLucDen}) so với Ngày hệ thống ${systemDate}.`,
-        };
-      }
-
-      const passwordMatches = await verifyPasswordPbkdf2(password, user.MatKhauHash);
-      const pkiMatches =
-        !usePkiToken || !pkiSerialInput || pkiSerialInput.trim() === user.MaChungThu;
-
-      if (!passwordMatches || !pkiMatches) {
-        const nextLock = recordFailedLogin(lockState, now, maxAttempts, lockSec * 1000);
-        setLockState(nextLock);
-        const nextUserFail = (user.SoLanSai ?? 0) + 1;
-        const userKhoaDen =
-          nextUserFail >= maxAttempts
-            ? new Date(now + lockSec * 1000).toISOString()
-            : null;
-
-        const tsNow = buildSystemTimestamp(systemDate);
+      const validity = isAccountExpiredByDate(user, systemDate);
+      if (validity.expired) {
         const nextLogs = await appendAuditAsync(
           db.NHATKY,
           user.MaND,
-          'UPDATE',
+          'LOGIN',
           'NGUOIDUNG',
-          user.MaND,
-          `SoLanSai=${user.SoLanSai}`,
-          `Đăng nhập thất bại (SoLanSai=${nextUserFail}${userKhoaDen ? `, KhoaDen=${userKhoaDen}` : ''})`,
-          tsNow
+          String(user.MaND),
+          '{}',
+          JSON.stringify({ status: 'REJECTED_EXPIRED', reason: validity.reason }),
+          buildSystemTimestamp(systemDate, true)
         );
-        setDb({
-          ...db,
-          NGUOIDUNG: db.NGUOIDUNG.map((u) =>
-            u.MaND === user.MaND
-              ? { ...u, SoLanSai: nextUserFail, KhoaDen: userKhoaDen }
-              : u
-          ),
-          NHATKY: nextLogs,
-        });
+        setDb({ ...db, NHATKY: nextLogs });
+        return { ok: false, error: validity.reason ?? 'Tài khoản đã hết hiệu lực.' };
+      }
 
-        const left = Math.max(0, maxAttempts - nextLock.failedAttempts);
+      const pwdOk = await verifyPasswordPbkdf2(password, user.MatKhauHash);
+      if (!pwdOk) {
+        const nextLock = recordFailedLogin(lockState);
+        setLockState(nextLock);
+        const nextLogs = await appendAuditAsync(
+          db.NHATKY,
+          user.MaND,
+          'LOGIN',
+          'NGUOIDUNG',
+          String(user.MaND),
+          '{}',
+          JSON.stringify({ status: 'FAILED_PASSWORD', attempts: nextLock.failedAttempts }),
+          buildSystemTimestamp(systemDate, true)
+        );
+        setDb({ ...db, NHATKY: nextLogs });
         return {
           ok: false,
-          error:
-            nextLock.lockedUntil !== null
-              ? `Đã nhập sai ${maxAttempts} lần liên tiếp. Hệ thống đã khóa tạm thời trong ${lockSec} giây.`
-              : !pkiMatches
-                ? `Mã chứng thư số Token PKI không khớp với tài khoản (còn ${left} lần thử).`
-                : `Tên đăng nhập hoặc mật khẩu PBKDF2 không chính xác (còn ${left} lần thử trước khi khóa tạm thời).`,
+          error: `Mật khẩu không đúng (sai ${nextLock.failedAttempts}/5 lần).`,
+        };
+      }
+
+      const roleCode = toRoleCode(user.MaNhom);
+      const needsPki = roleCode === 'LANH_DAO_HDTS' || roleCode === 'QUAN_TRI';
+      if (needsPki && !usePkiToken) {
+        return {
+          ok: false,
+          error: `Nhóm quyền ${roleCode} bắt buộc cắm USB Token PKI / MFA mô phỏng khi đăng nhập.`,
         };
       }
 
       setLockState(resetLoginLock());
-      const tsNow = buildSystemTimestamp(systemDate);
+      const ts = buildSystemTimestamp(systemDate, true);
       const nextSession: ActiveSession = {
         MaND: user.MaND,
         usedPkiToken: usePkiToken,
-        loggedInAt: tsNow,
+        loggedInAt: ts,
         lastActivityAt: Date.now(),
       };
       setSession(nextSession);
@@ -761,415 +953,429 @@ export function useAdmissionStore() {
         user.MaND,
         'LOGIN',
         'NGUOIDUNG',
-        user.MaND,
-        `SoLanSai=${user.SoLanSai}`,
-        usePkiToken
-          ? `Đăng nhập PBKDF2 + Token PKI (${user.MaChungThu}) thành công`
-          : `Đăng nhập PBKDF2 (${user.TenDangNhap}) thành công`,
-        tsNow
+        String(user.MaND),
+        '{}',
+        JSON.stringify({ status: 'SUCCESS', pki: usePkiToken, MaNhom: user.MaNhom }),
+        ts
       );
-      setDb({
-        ...db,
-        NGUOIDUNG: db.NGUOIDUNG.map((u) =>
-          u.MaND === user.MaND ? { ...u, SoLanSai: 0, KhoaDen: null } : u
-        ),
-        NHATKY: nextLogs,
-      });
+      setDb({ ...db, NHATKY: nextLogs });
 
-      notify('success', `Xin chào ${user.HoTen}. Phiên làm việc đã được ghi chuỗi băm SHA-256.`);
+      if (isOffHoursTimestamp(ts)) {
+        pushRuntimeAlert({
+          id: `ALERT-OFF-${Date.now()}`,
+          type: 'DANG_NHAP_NGOAI_GIO',
+          severity: 'HIGH',
+          title: `Đăng nhập ngoài giờ hành chính (${ts})`,
+          detail: `${user.TenDangNhap} (${user.HoTen}) đăng nhập ngoài khung 07:00–18:00.`,
+          timestamp: ts,
+          actor: user.TenDangNhap,
+        });
+      }
+
+      notify('success', `Đăng nhập thành công: ${user.HoTen}`);
       return { ok: true, user };
     },
-    [db, lockState, notify, systemDate]
+    [db, lockState, notify, pushRuntimeAlert, systemDate]
   );
 
   const logout = useCallback(async () => {
-    if (currentUser && db) {
-      const tsNow = buildSystemTimestamp(systemDate);
+    if (db && currentUser) {
       const nextLogs = await appendAuditAsync(
         db.NHATKY,
         currentUser.MaND,
         'LOGOUT',
         'NGUOIDUNG',
-        currentUser.MaND,
-        'TrangThaiPhien=DangHoatDong',
-        `Đăng xuất khỏi hệ thống (${currentUser.TenDangNhap})`,
-        tsNow
+        String(currentUser.MaND),
+        '{}',
+        JSON.stringify({ status: 'LOGOUT' }),
+        buildSystemTimestamp(systemDate, true)
       );
       setDb({ ...db, NHATKY: nextLogs });
     }
     setSession(null);
     setIsSessionLocked(false);
-  }, [currentUser, db, systemDate]);
+    notify('info', 'Đã đăng xuất an toàn.');
+  }, [currentUser, db, notify, systemDate]);
 
   const unlockLoginForDemo = useCallback(() => {
     setLockState(resetLoginLock());
-    if (db) {
-      setDb({
-        ...db,
-        NGUOIDUNG: db.NGUOIDUNG.map((u) => ({ ...u, SoLanSai: 0, KhoaDen: null })),
-      });
-    }
-    notify('info', 'Đã đặt lại bộ đếm khóa đăng nhập và SoLanSai.');
-  }, [db, notify]);
-
-  const restoreSeedData = useCallback(async () => {
-    const fresh = await createSeedDatabaseAsync();
-    const actor = currentUser?.MaND ?? 'ND008';
-    const tsNow = buildSystemTimestamp(systemDate);
-    const nextLogs = await appendAuditAsync(
-      fresh.NHATKY,
-      actor,
-      'UPDATE',
-      'HETHONG',
-      'SEED_RESET',
-      '',
-      'Khôi phục toàn bộ 32 bảng Phụ lục B và 280 hồ sơ mẫu (30 viết tay + 250 sinh cố định)',
-      tsNow
-    );
-    const loggedFresh: DatabaseState = { ...fresh, NHATKY: nextLogs };
-    setDb(loggedFresh);
-    setCutoffPlans(buildDefaultPlansFromDb(loggedFresh));
-    setCutoffWorkflows({ DOT2026: createDefaultCutoffWorkflow('DOT2026') });
-    setSupplementalRequests([]);
-    setRuntimeAlerts([]);
-    cleanAuditSnapshotRef.current = null;
-    setIsAuditTamperedDemo(false);
-    setIsOfflineMode(false);
-    setOfflineQueue([]);
-    setLastSyncedAtMs(Date.now());
-    setSystemDateState(DEFAULT_SYSTEM_DATE);
-    notify(
-      'success',
-      'Đã đưa hệ thống về trạng thái demo chuẩn (32 bảng, 280 hồ sơ mẫu, trực tuyến, chuỗi băm sạch).'
-    );
-  }, [currentUser, notify, systemDate]);
+    notify('info', 'Đã mở khóa đăng nhập.');
+  }, [notify]);
 
   const simulateSessionExpire = useCallback(async () => {
-    if (currentUser && db) {
-      const tsNow = buildSystemTimestamp(systemDate);
+    if (!session) return;
+    setSession((prev) =>
+      prev ? { ...prev, lastActivityAt: Date.now() - SESSION_TIMEOUT_MS - 1000 } : prev
+    );
+    setIsSessionLocked(true);
+    setSessionRemainingSeconds(0);
+    if (db && currentUser) {
       const nextLogs = await appendAuditAsync(
         db.NHATKY,
         currentUser.MaND,
         'LOGOUT',
         'NGUOIDUNG',
-        currentUser.MaND,
-        'TrangThaiPhien=DangHoatDong',
-        'Hết hạn phiên tự động sau 15 phút không hoạt động (khóa màn hình chờ nhập mật khẩu)',
-        tsNow
+        String(currentUser.MaND),
+        '{}',
+        JSON.stringify({ reason: 'SESSION_TIMEOUT_15M' }),
+        buildSystemTimestamp(systemDate, true)
       );
       setDb({ ...db, NHATKY: nextLogs });
     }
-    setIsSessionLocked(true);
-    setSessionRemainingSeconds(0);
-  }, [currentUser, db, systemDate]);
+    notify('info', 'Phiên làm việc đã hết hạn sau 15 phút không thao tác — yêu cầu xác thực lại.');
+  }, [currentUser, db, notify, session, systemDate]);
 
   const unlockSession = useCallback(
     async (password: string): Promise<{ ok: boolean; error?: string }> => {
-      if (!currentUser || !db || !session) {
-        return { ok: false, error: 'Phiên không tồn tại.' };
-      }
-      const matched = await verifyPasswordPbkdf2(password, currentUser.MatKhauHash);
-      if (!matched) {
-        return { ok: false, error: 'Mật khẩu không chính xác.' };
-      }
-      const now = Date.now();
-      setSession({ ...session, lastActivityAt: now });
-      setSessionRemainingSeconds(900);
+      if (!currentUser) return { ok: false, error: 'Không có phiên đăng nhập hiện hành.' };
+      const ok = await verifyPasswordPbkdf2(password, currentUser.MatKhauHash);
+      if (!ok) return { ok: false, error: 'Mật khẩu xác thực lại không đúng.' };
+      setSession((prev) => (prev ? { ...prev, lastActivityAt: Date.now() } : prev));
       setIsSessionLocked(false);
-      const tsNow = buildSystemTimestamp(systemDate);
-      const nextLogs = await appendAuditAsync(
-        db.NHATKY,
-        currentUser.MaND,
-        'LOGIN',
-        'NGUOIDUNG',
-        currentUser.MaND,
-        'TrangThaiPhien=KhoaHetPhien',
-        `Mở khóa phiên làm việc (${currentUser.TenDangNhap})`,
-        tsNow
-      );
-      setDb({ ...db, NHATKY: nextLogs });
+      setSessionRemainingSeconds(Math.floor(SESSION_TIMEOUT_MS / 1000));
       notify('success', 'Đã mở khóa phiên làm việc.');
       return { ok: true };
     },
-    [currentUser, db, notify, session, systemDate]
+    [currentUser, notify]
   );
+
+  // ============================================================================
+  // SEED RESTORE & BACKUP JSON (schemaVersion = 3 + SHA-256)
+  // ============================================================================
+  const restoreSeedData = useCallback(async () => {
+    const fresh = await createSeedDatabaseAsync();
+    setDb(fresh);
+    setCutoffPlans(buildDefaultPlansFromDb(fresh));
+    setCutoffWorkflows({ DOT2026: createDefaultCutoffWorkflow('DOT2026') });
+    setSupplementalRequests([]);
+    setLockedMilestones(INITIAL_LOCKED_MILESTONES);
+    setRuntimeAlerts([]);
+    setCleanLogsBackup(null);
+    setOfflineQueue([]);
+    setAppliedOfflineOpIds([]);
+    setIsOfflineMode(false);
+    setLastSyncedAtMs(Date.now());
+    setSystemDateState(DEFAULT_SYSTEM_DATE);
+    setSchemaResetNotice(null);
+    saveDbToStorage(fresh);
+    notify('success', 'Đã khôi phục dữ liệu mẫu gốc Schema v3 (65 bảng TUYENSINH_MTA).');
+  }, [notify]);
 
   const exportBackupJson = useCallback(
-    async (stepUp?: StepUpAuthVerification) => {
-      if (!db) return;
-      if (accountExpiry.expired) {
-        notify('error', accountExpiry.reason ?? 'Quyền tài khoản đã hết hiệu lực.');
-        return;
-      }
-
-      const totalRecords = countTotalExportRecords(db);
-      const actor = currentUser?.MaND ?? 'ND008';
-      const tsNow = buildSystemTimestamp(systemDate);
-      const stepNote = stepUp
-        ? ` [2FA OTP + Sinh trắc ${stepUp.biometricMethod} · Digest ${stepUp.biometricDigest.slice(0, 16)}]`
-        : '';
-
-      const nextLogs = await appendAuditAsync(
-        db.NHATKY,
-        actor,
-        'EXPORT',
-        'HETHONG',
-        'JSON_BACKUP',
-        '',
-        `Xuất sao lưu hàng loạt ${totalRecords} bản ghi (32 bảng Phụ lục B)${stepNote}`,
-        tsNow
-      );
-      setDb({ ...db, NHATKY: nextLogs });
-
-      if (totalRecords > BULK_EXPORT_ALERT_THRESHOLD) {
-        pushRuntimeAlert({
-          id: `ALT-EXP-${Date.now()}`,
-          type: 'XUAT_TREN_500',
-          severity: 'HIGH',
-          title: `Xuất hàng loạt vượt ngưỡng (${totalRecords} > ${BULK_EXPORT_ALERT_THRESHOLD} bản ghi)`,
-          detail: `Tài khoản ${currentUser?.HoTen ?? actor} đã xuất ${totalRecords} bản ghi toàn CSDL.${stepNote}`,
-          timestamp: tsNow,
-          actor: currentUser?.HoTen ?? actor,
-          relatedId: 'JSON_BACKUP',
-        });
-      }
-
-      const dbSnapshot: DatabaseState = { ...db, NHATKY: nextLogs };
-      const signedEnvelope = await createSignedBackupEnvelopeAsync(dbSnapshot);
-      const payload = JSON.stringify(signedEnvelope, null, 2);
-      const blob = new Blob([payload], { type: 'application/json;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      const now = new Date();
-      const stamp = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(
-        now.getDate()
-      ).padStart(2, '0')}-${String(now.getHours()).padStart(2, '0')}${String(
-        now.getMinutes()
-      ).padStart(2, '0')}`;
-      a.href = url;
-      a.download = `mta-tsqs-backup-${BACKUP_SCHEMA_VERSION}-${stamp}.json`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-      notify(
-        totalRecords > BULK_EXPORT_ALERT_THRESHOLD ? 'info' : 'success',
-        `Đã xuất JSON sao lưu (${signedEnvelope.schemaVersion} · SHA-256: ${signedEnvelope.payloadHash.slice(0, 12)}... · ${totalRecords} bản ghi).${
-          totalRecords > BULK_EXPORT_ALERT_THRESHOLD
-            ? ' Cảnh báo XUAT_TREN_500 đã được ghi nhận.'
-            : ''
-        }`
-      );
-    },
-    [accountExpiry, currentUser, db, notify, pushRuntimeAlert, systemDate]
-  );
-
-  const importBackupJson = useCallback(
-    async (jsonText: string): Promise<boolean> => {
-      const verified = await parseAndVerifyBackupEnvelopeAsync(jsonText);
-      if (!verified.ok) {
-        notify('error', verified.error);
-        return false;
-      }
-
-      const parsed = verified.data;
-      const actor = currentUser?.MaND ?? 'ND008';
-      const tsNow = buildSystemTimestamp(systemDate);
-      const nextLogs = await appendAuditAsync(
-        parsed.NHATKY,
-        actor,
-        'UPDATE',
-        'HETHONG',
-        'JSON_IMPORT',
-        `SoHoSoCu=${db?.HOSO.length ?? 0}`,
-        `Nhập bản sao lưu JSON hợp lệ (${verified.envelope.schemaVersion} · SHA-256: ${verified.envelope.payloadHash.slice(0, 12)}... · ${parsed.HOSO.length} hồ sơ)`,
-        tsNow
-      );
-      const withLog: DatabaseState = { ...parsed, NHATKY: nextLogs };
-      setDb(withLog);
-      setCutoffPlans(buildDefaultPlansFromDb(withLog));
-      notify(
-        'success',
-        `Xác minh SHA-256 khớp 100% (${verified.envelope.schemaVersion}). Đã khôi phục ${parsed.HOSO.length} hồ sơ.`
-      );
-      return true;
-    },
-    [currentUser, db, notify, systemDate]
-  );
-
-  // --- Danh mục & THAMSO ---
-  const addNganh = useCallback(
-    async (item: NGANH): Promise<boolean> => {
-      if (!currentUser || !db) return false;
-      const code = item.MaNganh.trim().toUpperCase();
-      const name = item.TenNganh.trim();
-      if (!code || !name) return false;
-      const existing = db.NGANH.find((n) => n.MaNganh === code);
-      const tsNow = buildSystemTimestamp(systemDate);
-      if (existing) {
-        const nextLogs = await appendAuditAsync(
-          db.NHATKY,
-          currentUser.MaND,
-          'UPDATE',
-          'NGANH',
-          code,
-          existing.TenNganh,
-          `${code} - ${name}`,
-          tsNow
-        );
-        setDb({
-          ...db,
-          NGANH: db.NGANH.map((n) => (n.MaNganh === code ? { MaNganh: code, TenNganh: name } : n)),
-          NHATKY: nextLogs,
-        });
-        notify('success', `Đã cập nhật ngành ${name}.`);
-        return true;
-      }
+    async (recordExportCountOverride?: number): Promise<string | null> => {
+      if (!db || !currentUser) return null;
+      const envelope = await createSignedBackupEnvelopeAsync(db, buildSystemTimestamp(systemDate));
+      const totalExported = recordExportCountOverride ?? countTotalExportRecords(db);
+      const ts = buildSystemTimestamp(systemDate, true);
       const nextLogs = await appendAuditAsync(
         db.NHATKY,
         currentUser.MaND,
-        'INSERT',
-        'NGANH',
-        code,
-        '',
-        `Thêm ngành đào tạo: ${code} - ${name}`,
-        tsNow
+        'EXPORT',
+        'DATABASE_BACKUP',
+        `SCHEMA_V${SCHEMA_VERSION}`,
+        '{}',
+        JSON.stringify({
+          schemaVersion: SCHEMA_VERSION,
+          tableCount: envelope.tableCount,
+          exportedRecords: totalExported,
+          note: `Xuất sao lưu ${totalExported} bản ghi (${envelope.tableCount} bảng)`,
+          payloadHash: envelope.payloadHash,
+        }),
+        ts
       );
-      setDb({
-        ...db,
-        NGANH: [...db.NGANH, { MaNganh: code, TenNganh: name }],
-        NGANH_TOHOP: [
-          ...db.NGANH_TOHOP,
-          { MaNganh: code, MaToHop: 'A00', TrangThai: 'HoatDong' },
-          { MaNganh: code, MaToHop: 'A01', TrangThai: 'HoatDong' },
-        ],
-        NHATKY: nextLogs,
-      });
-      notify('success', `Đã thêm ngành ${name}.`);
-      return true;
+      setDb({ ...db, NHATKY: nextLogs });
+
+      if (totalExported > BULK_EXPORT_ALERT_THRESHOLD) {
+        pushRuntimeAlert({
+          id: `ALERT-EXPORT-${Date.now()}`,
+          type: 'XUAT_TREN_500',
+          severity: 'HIGH',
+          title: `Cảnh báo xuất hàng loạt (${totalExported} bản ghi > ${BULK_EXPORT_ALERT_THRESHOLD})`,
+          detail: `Tài khoản ${currentUser.TenDangNhap} xuất tệp JSON sao lưu toàn hệ thống (${totalExported} bản ghi).`,
+          timestamp: ts,
+          actor: currentUser.TenDangNhap,
+        });
+      }
+
+      notify(
+        'success',
+        `Đã xuất tệp sao lưu Schema v${SCHEMA_VERSION} (${envelope.tableCount} bảng, SHA-256).`
+      );
+      return JSON.stringify(envelope, null, 2);
+    },
+    [currentUser, db, notify, pushRuntimeAlert, systemDate]
+  );
+
+  const importBackupJson = useCallback(
+    async (jsonText: string): Promise<{ ok: boolean; error?: string }> => {
+      if (!db || !currentUser) return { ok: false, error: 'Chưa sẵn sàng.' };
+      const verified = await parseAndVerifyBackupEnvelopeAsync(jsonText);
+      if (!verified.ok) {
+        notify('error', verified.error);
+        return { ok: false, error: verified.error };
+      }
+      const ts = buildSystemTimestamp(systemDate, true);
+      const nextLogs = await appendAuditAsync(
+        verified.data.NHATKY,
+        currentUser.MaND,
+        'INSERT',
+        'DATABASE_BACKUP',
+        `SCHEMA_V${verified.envelope.schemaVersion}`,
+        '{}',
+        JSON.stringify({
+          tableCount: verified.envelope.tableCount,
+          totalRecords: verified.envelope.totalRecords,
+          payloadHash: verified.envelope.payloadHash,
+        }),
+        ts
+      );
+      const restored: DatabaseState = { ...verified.data, NHATKY: nextLogs };
+      setDb(restored);
+      setCutoffPlans(buildDefaultPlansFromDb(restored));
+      setCleanLogsBackup(null);
+      notify(
+        'success',
+        `Khôi phục tệp sao lưu thành công (schemaVersion=${verified.envelope.schemaVersion}, ${verified.envelope.tableCount} bảng, SHA-256 khớp).`
+      );
+      return { ok: true };
     },
     [currentUser, db, notify, systemDate]
+  );
+
+  // ============================================================================
+  // OPTIONAL LOCAL SQL SERVER BRIDGE (OFF BY DEFAULT)
+  // ============================================================================
+  const testSqlBridge = useCallback(
+    async (customUrl?: string): Promise<BridgeHealthResult> => {
+      const targetUrl = customUrl ?? sqlBridgeUrl;
+      setSqlBridgeBusy(true);
+      try {
+        const res = await checkBridgeHealth(targetUrl);
+        setSqlBridgeHealth(res);
+        if (res.ok) {
+          const msg = `Kết nối thành công SQL Server (${res.database ?? 'TUYENSINH_MTA'}, ${res.tableCount ?? 65} bảng).`;
+          setSqlBridgeMessage(msg);
+          notify('success', msg);
+        } else {
+          setDataSourceMode('BROWSER');
+          const msg = res.error ?? 'Không kết nối được cầu nối SQL Server — tiếp tục dùng dữ liệu trình duyệt.';
+          setSqlBridgeMessage(msg);
+          notify('info', msg);
+        }
+        return res;
+      } finally {
+        setSqlBridgeBusy(false);
+      }
+    },
+    [notify, sqlBridgeUrl]
+  );
+
+  const pushToSqlServer = useCallback(async () => {
+    if (!db) return { ok: false, error: 'Chưa có dữ liệu.' };
+    setSqlBridgeBusy(true);
+    try {
+      const res = await pushDatabaseToSqlServer(db, sqlBridgeUrl);
+      if (res.ok) {
+        const msg = `Đã đẩy dữ liệu lên SQL Server: ${res.insertedRows ?? 0} bản ghi (${res.insertedTables ?? 0} bảng).`;
+        setSqlBridgeMessage(msg);
+        notify('success', msg);
+      } else {
+        setSqlBridgeMessage(res.error ?? 'Đẩy dữ liệu lên SQL Server thất bại.');
+        notify('error', res.error ?? 'Đẩy dữ liệu lên SQL Server thất bại.');
+      }
+      return res;
+    } finally {
+      setSqlBridgeBusy(false);
+    }
+  }, [db, notify, sqlBridgeUrl]);
+
+  const pullFromSqlServer = useCallback(async () => {
+    setSqlBridgeBusy(true);
+    try {
+      const res = await pullDatabaseFromSqlServer(sqlBridgeUrl);
+      if (res.ok && res.data && validateBackupPayload(res.data)) {
+        setDb(res.data);
+        setCutoffPlans(buildDefaultPlansFromDb(res.data));
+        setCleanLogsBackup(null);
+        const msg = `Đã nạp dữ liệu từ SQL Server (${res.tableCount ?? 65} bảng, ${res.totalRows ?? 0} bản ghi).`;
+        setSqlBridgeMessage(msg);
+        notify('success', msg);
+      } else {
+        setDataSourceMode('BROWSER');
+        const msg = res.error ?? 'Nạp dữ liệu từ SQL Server thất bại — giữ dữ liệu trình duyệt.';
+        setSqlBridgeMessage(msg);
+        notify('error', msg);
+      }
+      return res;
+    } finally {
+      setSqlBridgeBusy(false);
+    }
+  }, [notify, sqlBridgeUrl]);
+
+  const verifyNhatKyOnSqlServer = useCallback(async (): Promise<BridgeVerifyAuditResult> => {
+    setSqlBridgeBusy(true);
+    try {
+      const res = await callSqlKiemTraNhatKy(sqlBridgeUrl);
+      setSqlBridgeAuditVerify(res);
+      if (res.ok) {
+        const msg = res.valid
+          ? `sp_KiemTraChuoiNhatKy: HỢP LỆ 100% trên SQL Server (0 dòng lệch).`
+          : `sp_KiemTraChuoiNhatKy: PHÁT HIỆN ${res.brokenRows?.length ?? 0} dòng sai mã băm trên SQL Server!`;
+        setSqlBridgeMessage(msg);
+        notify(res.valid ? 'success' : 'error', msg);
+      } else {
+        const msg = res.error ?? 'Không gọi được sp_KiemTraChuoiNhatKy.';
+        setSqlBridgeMessage(msg);
+        notify('info', msg);
+      }
+      return res;
+    } finally {
+      setSqlBridgeBusy(false);
+    }
+  }, [notify, sqlBridgeUrl]);
+
+  // ============================================================================
+  // CATALOG CRUD (CN1)
+  // ============================================================================
+  const guardPerm = useCallback(
+    (maCN: string, action: 'C' | 'R' | 'U' | 'D' | 'Run'): boolean => {
+      if (!db || !currentUser) return false;
+      if (accountExpiry.expired) {
+        notify('error', accountExpiry.reason ?? 'Tài khoản đã hết hiệu lực.');
+        return false;
+      }
+      const mappedAction = action === 'U' ? 'E' : action === 'Run' ? 'RUN' : action;
+      if (!hasCerdPermission(db.PHANQUYEN, currentUser.MaNhom, maCN, mappedAction)) {
+        notify(
+          'error',
+          `Nhóm quyền ${toRoleCode(currentUser.MaNhom)} không có quyền ${action} trên ${maCN}.`
+        );
+        return false;
+      }
+      return true;
+    },
+    [accountExpiry, currentUser, db, notify]
+  );
+
+  const addNganh = useCallback(
+    async (item: NGANH): Promise<boolean> => {
+      if (!db || !currentUser || !guardPerm('CN1.1', 'C')) return false;
+      const code = item.MaNganh.trim().toUpperCase();
+      if (!code || !item.TenNganh.trim()) {
+        notify('error', 'Mã ngành và Tên ngành không được để trống.');
+        return false;
+      }
+      const exists = db.NGANH.some((n) => n.MaNganh === code);
+      const nextList = exists
+        ? db.NGANH.map((n) => (n.MaNganh === code ? { ...item, MaNganh: code } : n))
+        : [...db.NGANH, { ...item, MaNganh: code }];
+      const nextLogs = await appendAuditAsync(
+        db.NHATKY,
+        currentUser.MaND,
+        exists ? 'UPDATE' : 'INSERT',
+        'NGANH',
+        code,
+        '{}',
+        JSON.stringify(item),
+        buildSystemTimestamp(systemDate, true)
+      );
+      setDb({ ...db, NGANH: nextList, NHATKY: nextLogs });
+      notify('success', `${exists ? 'Đã cập nhật' : 'Đã thêm'} ngành ${code}.`);
+      return true;
+    },
+    [currentUser, db, guardPerm, notify, systemDate]
   );
 
   const addDotTS = useCallback(
     async (item: DOTTS): Promise<boolean> => {
-      if (!currentUser || !db) return false;
+      if (!db || !currentUser || !guardPerm('CN1.3', 'C')) return false;
       const code = item.MaDot.trim().toUpperCase();
-      if (!code) return false;
-      const existing = db.DOTTS.find((d) => d.MaDot === code);
-      const tsNow = buildSystemTimestamp(systemDate);
-      if (existing) {
-        const nextLogs = await appendAuditAsync(
-          db.NHATKY,
-          currentUser.MaND,
-          'UPDATE',
-          'DOTTS',
-          code,
-          `${existing.NgayBatDau} -> ${existing.NgayKetThuc} (${existing.TrangThai})`,
-          `${item.NgayBatDau} -> ${item.NgayKetThuc} (${item.TrangThai})`,
-          tsNow
-        );
-        setDb({
-          ...db,
-          DOTTS: db.DOTTS.map((d) => (d.MaDot === code ? { ...item, MaDot: code } : d)),
-          NHATKY: nextLogs,
-        });
-        notify('success', `Đã cập nhật đợt ${code}.`);
-        return true;
-      }
+      const exists = db.DOTTS.some((d) => d.MaDot === code);
+      const nextList = exists
+        ? db.DOTTS.map((d) => (d.MaDot === code ? { ...item, MaDot: code } : d))
+        : [...db.DOTTS, { ...item, MaDot: code }];
       const nextLogs = await appendAuditAsync(
         db.NHATKY,
         currentUser.MaND,
-        'INSERT',
+        exists ? 'UPDATE' : 'INSERT',
         'DOTTS',
         code,
-        '',
-        `Tạo đợt tuyển sinh ${code} (NamTS=${item.NamTS}, ${item.NgayBatDau} -> ${item.NgayKetThuc})`,
-        tsNow
+        '{}',
+        JSON.stringify(item),
+        buildSystemTimestamp(systemDate, true)
       );
-      setDb({
-        ...db,
-        DOTTS: [{ ...item, MaDot: code }, ...db.DOTTS],
-        NHATKY: nextLogs,
-      });
-      notify('success', `Đã tạo đợt tuyển sinh ${code}.`);
+      setDb({ ...db, DOTTS: nextList, NHATKY: nextLogs });
+      notify('success', `${exists ? 'Đã cập nhật' : 'Đã thêm'} đợt tuyển sinh ${code}.`);
       return true;
     },
-    [currentUser, db, notify, systemDate]
+    [currentUser, db, guardPerm, notify, systemDate]
   );
 
   const updateDotStatus = useCallback(
-    async (maDot: string, trangThai: TrangThaiDot) => {
-      if (!currentUser || !db) return;
+    async (maDot: string, trangThai: TrangThaiDot): Promise<boolean> => {
+      if (!db || !currentUser || !guardPerm('CN1.3', 'U')) return false;
       const old = db.DOTTS.find((d) => d.MaDot === maDot);
-      const tsNow = buildSystemTimestamp(systemDate);
+      if (!old) return false;
+      const nextList = db.DOTTS.map((d) =>
+        d.MaDot === maDot ? { ...d, TrangThai: trangThai } : d
+      );
       const nextLogs = await appendAuditAsync(
         db.NHATKY,
         currentUser.MaND,
         'UPDATE',
         'DOTTS',
         maDot,
-        `TrangThai=${old?.TrangThai ?? ''}`,
-        `TrangThai=${trangThai}`,
-        tsNow
+        JSON.stringify({ TrangThai: old.TrangThai }),
+        JSON.stringify({ TrangThai: trangThai }),
+        buildSystemTimestamp(systemDate, true)
       );
-      setDb({
-        ...db,
-        DOTTS: db.DOTTS.map((d) => (d.MaDot === maDot ? { ...d, TrangThai: trangThai } : d)),
-        NHATKY: nextLogs,
-      });
-      notify('success', `Đã cập nhật trạng thái đợt ${maDot}.`);
+      setDb({ ...db, DOTTS: nextList, NHATKY: nextLogs });
+      notify('success', `Đợt ${maDot} chuyển trạng thái → ${trangThai}.`);
+      return true;
     },
-    [currentUser, db, notify, systemDate]
+    [currentUser, db, guardPerm, notify, systemDate]
   );
 
   const addDonVi = useCallback(
     async (item: DONVI_ST): Promise<boolean> => {
-      if (!currentUser || !db) return false;
+      if (!db || !currentUser || !guardPerm('CN1.1', 'C')) return false;
       const code = item.MaDV.trim().toUpperCase();
-      if (!code || !item.TenDV.trim()) return false;
-      const existing = db.DONVI_ST.find((d) => d.MaDV === code);
-      const tsNow = buildSystemTimestamp(systemDate);
-      const normalized: DONVI_ST = {
-        MaDV: code,
-        TenDV: item.TenDV.trim(),
-        Tinh: item.Tinh.trim(),
-        MaTinh: item.MaTinh || 'HN',
-      };
+      const exists = db.DONVI_ST.some((d) => d.MaDV === code);
+      const nextList = exists
+        ? db.DONVI_ST.map((d) => (d.MaDV === code ? { ...item, MaDV: code } : d))
+        : [...db.DONVI_ST, { ...item, MaDV: code }];
       const nextLogs = await appendAuditAsync(
         db.NHATKY,
         currentUser.MaND,
-        existing ? 'UPDATE' : 'INSERT',
+        exists ? 'UPDATE' : 'INSERT',
         'DONVI_ST',
         code,
-        existing ? existing.TenDV : '',
-        `${normalized.TenDV} (${normalized.MaTinh})`,
-        tsNow
+        '{}',
+        JSON.stringify(item),
+        buildSystemTimestamp(systemDate, true)
       );
-      setDb({
-        ...db,
-        DONVI_ST: existing
-          ? db.DONVI_ST.map((d) => (d.MaDV === code ? normalized : d))
-          : [...db.DONVI_ST, normalized],
-        NHATKY: nextLogs,
-      });
-      notify('success', existing ? `Đã cập nhật đơn vị ${normalized.TenDV}.` : `Đã thêm đơn vị ${normalized.TenDV}.`);
+      setDb({ ...db, DONVI_ST: nextList, NHATKY: nextLogs });
+      notify('success', `${exists ? 'Đã cập nhật' : 'Đã thêm'} đơn vị ${code}.`);
       return true;
     },
-    [currentUser, db, notify, systemDate]
+    [currentUser, db, guardPerm, notify, systemDate]
   );
 
   const upsertChiTieu = useCallback(
-    async (item: CHITIEU) => {
-      if (!currentUser || !db) return;
-      const existing = db.CHITIEU.find(
+    async (item: CHITIEU): Promise<boolean> => {
+      if (!db || !currentUser || !guardPerm('CN1.2', 'U')) return false;
+      if (item.SoLuong <= 0) {
+        notify('error', 'Số lượng chỉ tiêu phải > 0.');
+        return false;
+      }
+      const exists = db.CHITIEU.some(
         (c) =>
           c.MaDot === item.MaDot &&
           c.MaNganh === item.MaNganh &&
           c.MaVung === item.MaVung &&
           c.GioiTinh === item.GioiTinh
       );
-      const nextList = existing
+      const nextList = exists
         ? db.CHITIEU.map((c) =>
             c.MaDot === item.MaDot &&
             c.MaNganh === item.MaNganh &&
@@ -1179,1910 +1385,1884 @@ export function useAdmissionStore() {
               : c
           )
         : [...db.CHITIEU, item];
-
-      const tsNow = buildSystemTimestamp(systemDate);
       const nextLogs = await appendAuditAsync(
         db.NHATKY,
         currentUser.MaND,
-        existing ? 'UPDATE' : 'INSERT',
+        exists ? 'UPDATE' : 'INSERT',
         'CHITIEU',
-        `${item.MaDot}-${item.MaNganh}-${item.MaVung}-${item.GioiTinh}`,
-        existing
-          ? `SoChiTieu=${existing.SoChiTieu}, SoQD=${existing.SoQuyetDinh ?? ''}`
-          : '',
-        `SoChiTieu=${item.SoChiTieu}, SoQD=${item.SoQuyetDinh ?? ''}`,
-        tsNow
+        `${item.MaDot}|${item.MaNganh}|${item.MaVung}|${item.GioiTinh}`,
+        '{}',
+        JSON.stringify(item),
+        buildSystemTimestamp(systemDate, true)
       );
       setDb({ ...db, CHITIEU: nextList, NHATKY: nextLogs });
       notify(
         'success',
-        `Đã lưu chỉ tiêu ngành ${item.MaNganh} (${item.SoChiTieu} chỉ tiêu${item.SoQuyetDinh ? ` — ${item.SoQuyetDinh}` : ''}).`
+        `Đã lưu chỉ tiêu ${item.MaNganh} (${item.MaVung}/${item.GioiTinh}): ${item.SoLuong}.`
       );
+      return true;
     },
-    [currentUser, db, notify, systemDate]
+    [currentUser, db, guardPerm, notify, systemDate]
   );
 
-  // CN1.1–1.3: Danh mục mở rộng cho Phòng Đào tạo
   const upsertMonThi = useCallback(
     async (item: MONTHI): Promise<boolean> => {
-      if (!currentUser || !db) return false;
+      if (!db || !currentUser || !guardPerm('CN1.1', 'U')) return false;
       const code = item.MaMon.trim().toUpperCase();
-      const name = item.TenMon.trim();
-      if (!code || !name) return false;
-      const existing = db.MONTHI.find((m) => m.MaMon === code);
-      const nextList = existing
-        ? db.MONTHI.map((m) => (m.MaMon === code ? { MaMon: code, TenMon: name } : m))
-        : [...db.MONTHI, { MaMon: code, TenMon: name }];
-      const tsNow = buildSystemTimestamp(systemDate);
+      const exists = db.MONTHI.some((m) => m.MaMon === code);
+      const nextList = exists
+        ? db.MONTHI.map((m) => (m.MaMon === code ? { MaMon: code, TenMon: item.TenMon } : m))
+        : [...db.MONTHI, { MaMon: code, TenMon: item.TenMon }];
       const nextLogs = await appendAuditAsync(
         db.NHATKY,
         currentUser.MaND,
-        existing ? 'UPDATE' : 'INSERT',
+        exists ? 'UPDATE' : 'INSERT',
         'MONTHI',
         code,
-        existing ? existing.TenMon : '',
-        `${code} - ${name}`,
-        tsNow
+        '{}',
+        JSON.stringify(item),
+        buildSystemTimestamp(systemDate, true)
       );
       setDb({ ...db, MONTHI: nextList, NHATKY: nextLogs });
-      notify('success', `Đã lưu môn thi ${code} — ${name}.`);
+      notify('success', `Đã lưu môn thi ${code}.`);
       return true;
     },
-    [currentUser, db, notify, systemDate]
+    [currentUser, db, guardPerm, notify, systemDate]
   );
 
   const upsertToHop = useCallback(
-    async (item: TOHOP, monCodes: string[]): Promise<boolean> => {
-      if (!currentUser || !db) return false;
-      const code = item.MaToHop.trim().toUpperCase();
-      const name = item.TenToHop.trim();
-      if (!code || !name || monCodes.length !== 3) {
-        notify('error', 'Tổ hợp phải có mã, tên và chọn đủ đúng 3 môn thi.');
+    async (item: TOHOP, monList: [string, string, string]): Promise<boolean> => {
+      if (!db || !currentUser || !guardPerm('CN1.1', 'U')) return false;
+      const uniqueMons = Array.from(new Set(monList.filter(Boolean)));
+      if (uniqueMons.length !== 3) {
+        notify('error', 'Mỗi tổ hợp bắt buộc có đúng 3 môn thi khác nhau.');
         return false;
       }
-      const typedCode = code as ToHopXetTuyen;
-      const existing = db.TOHOP.find((t) => t.MaToHop === typedCode);
-      const nextToHops = existing
-        ? db.TOHOP.map((t) => (t.MaToHop === typedCode ? { MaToHop: typedCode, TenToHop: name } : t))
-        : [...db.TOHOP, { MaToHop: typedCode, TenToHop: name }];
-      const otherMon = db.TOHOP_MON.filter((tm) => tm.MaToHop !== typedCode);
-      const newMonRows = monCodes.map((maMon, idx) => ({
-        MaToHop: typedCode,
-        MaMon: maMon,
-        HeSo: 1,
-        ThuTu: idx + 1,
-      }));
-      const tsNow = buildSystemTimestamp(systemDate);
+      const code = item.MaToHop.trim().toUpperCase() as ToHopXetTuyen;
+      const exists = db.TOHOP.some((t) => t.MaToHop === code);
+      const nextToHop = exists
+        ? db.TOHOP.map((t) =>
+            t.MaToHop === code ? { MaToHop: code, TenToHop: item.TenToHop } : t
+          )
+        : [...db.TOHOP, { MaToHop: code, TenToHop: item.TenToHop }];
+      const nextToHopMon = [
+        ...db.TOHOP_MON.filter((tm) => tm.MaToHop !== code),
+        ...uniqueMons.map((m, idx) => ({ MaToHop: code, MaMon: m, ThuTu: idx + 1 })),
+      ];
       const nextLogs = await appendAuditAsync(
         db.NHATKY,
         currentUser.MaND,
-        existing ? 'UPDATE' : 'INSERT',
+        exists ? 'UPDATE' : 'INSERT',
         'TOHOP',
-        typedCode,
-        existing ? existing.TenToHop : '',
-        `${typedCode} (${monCodes.join(', ')})`,
-        tsNow
+        code,
+        '{}',
+        JSON.stringify({ ...item, mons: uniqueMons }),
+        buildSystemTimestamp(systemDate, true)
       );
-      setDb({
-        ...db,
-        TOHOP: nextToHops,
-        TOHOP_MON: [...otherMon, ...newMonRows],
-        NHATKY: nextLogs,
-      });
-      notify('success', `Đã lưu tổ hợp ${typedCode} (${monCodes.join(' – ')}).`);
+      setDb({ ...db, TOHOP: nextToHop, TOHOP_MON: nextToHopMon, NHATKY: nextLogs });
+      notify('success', `Đã lưu tổ hợp ${code} (${uniqueMons.join(' - ')}).`);
       return true;
     },
-    [currentUser, db, notify, systemDate]
+    [currentUser, db, guardPerm, notify, systemDate]
   );
 
   const toggleNganhToHop = useCallback(
-    async (maNganh: string, maToHop: ToHopXetTuyen) => {
-      if (!currentUser || !db) return;
-      const existing = db.NGANH_TOHOP.find(
-        (nt) => nt.MaNganh === maNganh && nt.MaToHop === maToHop
+    async (maNganh: string, maToHop: string): Promise<boolean> => {
+      if (!db || !currentUser || !guardPerm('CN1.1', 'U')) return false;
+      const typedToHop = maToHop as ToHopXetTuyen;
+      const exists = db.NGANH_TOHOP.some(
+        (nt) => nt.MaNganh === maNganh && nt.MaToHop === typedToHop
       );
-      const nextStatus: 'HoatDong' | 'Ngung' =
-        existing?.TrangThai === 'HoatDong' ? 'Ngung' : 'HoatDong';
-      const nextList = existing
-        ? db.NGANH_TOHOP.map((nt) =>
-            nt.MaNganh === maNganh && nt.MaToHop === maToHop
-              ? { ...nt, TrangThai: nextStatus }
-              : nt
-          )
-        : [...db.NGANH_TOHOP, { MaNganh: maNganh, MaToHop: maToHop, TrangThai: 'HoatDong' as const }];
-      const tsNow = buildSystemTimestamp(systemDate);
+      const nextList: NGANH_TOHOP[] = exists
+        ? db.NGANH_TOHOP.filter((nt) => !(nt.MaNganh === maNganh && nt.MaToHop === typedToHop))
+        : [...db.NGANH_TOHOP, { MaNganh: maNganh, MaToHop: typedToHop }];
       const nextLogs = await appendAuditAsync(
         db.NHATKY,
         currentUser.MaND,
-        existing ? 'UPDATE' : 'INSERT',
+        exists ? 'UPDATE' : 'INSERT',
         'NGANH_TOHOP',
-        `${maNganh}-${maToHop}`,
-        existing ? existing.TrangThai : '',
-        nextStatus,
-        tsNow
+        `${maNganh}|${typedToHop}`,
+        JSON.stringify({ enabled: exists }),
+        JSON.stringify({ enabled: !exists }),
+        buildSystemTimestamp(systemDate, true)
       );
       setDb({ ...db, NGANH_TOHOP: nextList, NHATKY: nextLogs });
-      notify(
-        'success',
-        `Cặp ${maNganh} – ${maToHop}: ${nextStatus === 'HoatDong' ? 'Đã kích hoạt' : 'Đã tạm ngừng'}.`
-      );
+      notify('success', `${exists ? 'Đã gỡ' : 'Đã gán'} tổ hợp ${typedToHop} cho ngành ${maNganh}.`);
+      return true;
     },
-    [currentUser, db, notify, systemDate]
+    [currentUser, db, guardPerm, notify, systemDate]
   );
 
   const upsertTinh = useCallback(
     async (item: TINH): Promise<boolean> => {
-      if (!currentUser || !db) return false;
-      const code = item.MaTinh.trim().toUpperCase();
-      const name = item.TenTinh.trim();
-      if (!code || !name) return false;
-      const existing = db.TINH.find((t) => t.MaTinh === code);
-      const nextList = existing
-        ? db.TINH.map((t) => (t.MaTinh === code ? { ...item, MaTinh: code, TenTinh: name } : t))
-        : [...db.TINH, { ...item, MaTinh: code, TenTinh: name }];
-      const tsNow = buildSystemTimestamp(systemDate);
+      if (!db || !currentUser || !guardPerm('CN1.1', 'U')) return false;
+      const code = item.MaTinh.trim().toUpperCase().slice(0, 2);
+      const exists = db.TINH.some((t) => t.MaTinh === code);
+      const nextList = exists
+        ? db.TINH.map((t) => (t.MaTinh === code ? { ...item, MaTinh: code } : t))
+        : [...db.TINH, { ...item, MaTinh: code }];
       const nextLogs = await appendAuditAsync(
         db.NHATKY,
         currentUser.MaND,
-        existing ? 'UPDATE' : 'INSERT',
+        exists ? 'UPDATE' : 'INSERT',
         'TINH',
         code,
-        existing ? `${existing.TenTinh} (${existing.MaVung})` : '',
-        `${name} (${item.MaVung})`,
-        tsNow
+        '{}',
+        JSON.stringify(item),
+        buildSystemTimestamp(systemDate, true)
       );
       setDb({ ...db, TINH: nextList, NHATKY: nextLogs });
-      notify('success', `Đã lưu tỉnh/thành ${code} — ${name}.`);
+      notify('success', `Đã lưu tỉnh/TP ${code} (${item.TenTinh}).`);
       return true;
     },
-    [currentUser, db, notify, systemDate]
+    [currentUser, db, guardPerm, notify, systemDate]
   );
 
   const upsertDoiTuongUT = useCallback(
     async (item: DOITUONG_UT): Promise<boolean> => {
-      if (!currentUser || !db) return false;
+      if (!db || !currentUser || !guardPerm('CN1.1', 'U')) return false;
       const code = item.MaDT.trim().toUpperCase();
-      if (!code || !item.TenDT.trim()) return false;
-      const existing = db.DOITUONG_UT.find((d) => d.MaDT === code);
-      const nextList = existing
+      const exists = db.DOITUONG_UT.some((d) => d.MaDT === code);
+      const nextList = exists
         ? db.DOITUONG_UT.map((d) => (d.MaDT === code ? { ...item, MaDT: code } : d))
         : [...db.DOITUONG_UT, { ...item, MaDT: code }];
-      const tsNow = buildSystemTimestamp(systemDate);
       const nextLogs = await appendAuditAsync(
         db.NHATKY,
         currentUser.MaND,
-        existing ? 'UPDATE' : 'INSERT',
+        exists ? 'UPDATE' : 'INSERT',
         'DOITUONG_UT',
         code,
-        existing ? `DiemCong=${existing.DiemCong}` : '',
-        `${item.TenDT} (+${item.DiemCong})`,
-        tsNow
+        '{}',
+        JSON.stringify(item),
+        buildSystemTimestamp(systemDate, true)
       );
       setDb({ ...db, DOITUONG_UT: nextList, NHATKY: nextLogs });
-      notify('success', `Đã lưu đối tượng ưu tiên ${code} (+${item.DiemCong}đ).`);
+      notify('success', `Đã lưu đối tượng ưu tiên ${code} (${item.DiemUT} điểm).`);
       return true;
     },
-    [currentUser, db, notify, systemDate]
+    [currentUser, db, guardPerm, notify, systemDate]
   );
 
   const upsertKhuVucUT = useCallback(
     async (item: KHUVUC_UT): Promise<boolean> => {
-      if (!currentUser || !db) return false;
+      if (!db || !currentUser || !guardPerm('CN1.1', 'U')) return false;
       const code = item.MaKV.trim().toUpperCase();
-      if (!code || !item.TenKV.trim()) return false;
-      const existing = db.KHUVUC_UT.find((k) => k.MaKV === code);
-      const nextList = existing
+      const exists = db.KHUVUC_UT.some((k) => k.MaKV === code);
+      const nextList = exists
         ? db.KHUVUC_UT.map((k) => (k.MaKV === code ? { ...item, MaKV: code } : k))
         : [...db.KHUVUC_UT, { ...item, MaKV: code }];
-      const tsNow = buildSystemTimestamp(systemDate);
       const nextLogs = await appendAuditAsync(
         db.NHATKY,
         currentUser.MaND,
-        existing ? 'UPDATE' : 'INSERT',
+        exists ? 'UPDATE' : 'INSERT',
         'KHUVUC_UT',
         code,
-        existing ? `DiemCong=${existing.DiemCong}` : '',
-        `${item.TenKV} (+${item.DiemCong})`,
-        tsNow
+        '{}',
+        JSON.stringify(item),
+        buildSystemTimestamp(systemDate, true)
       );
       setDb({ ...db, KHUVUC_UT: nextList, NHATKY: nextLogs });
-      notify('success', `Đã lưu khu vực ưu tiên ${code} (+${item.DiemCong}đ).`);
+      notify('success', `Đã lưu khu vực ưu tiên ${code} (${item.DiemUT} điểm).`);
       return true;
     },
-    [currentUser, db, notify, systemDate]
+    [currentUser, db, guardPerm, notify, systemDate]
   );
 
   const upsertKeHoachMoc = useCallback(
     async (item: KEHOACH_MOC): Promise<boolean> => {
-      if (!currentUser || !db) return false;
-      const code = item.MaMoc.trim().toUpperCase();
-      if (!code || !item.TenMoc.trim()) return false;
-      const existing = db.KEHOACH_MOC.find((m) => m.MaMoc === code);
-      const nextList = existing
-        ? db.KEHOACH_MOC.map((m) => (m.MaMoc === code ? { ...item, MaMoc: code } : m))
-        : [...db.KEHOACH_MOC, { ...item, MaMoc: code }];
-      const tsNow = buildSystemTimestamp(systemDate);
+      if (!db || !currentUser || !guardPerm('CN1.3', 'U')) return false;
+      const exists = db.KEHOACH_MOC.some(
+        (m) => m.MaDot === item.MaDot && m.MaMoc === item.MaMoc
+      );
+      const nextList = exists
+        ? db.KEHOACH_MOC.map((m) =>
+            m.MaDot === item.MaDot && m.MaMoc === item.MaMoc ? item : m
+          )
+        : [...db.KEHOACH_MOC, item];
       const nextLogs = await appendAuditAsync(
         db.NHATKY,
         currentUser.MaND,
-        existing ? 'UPDATE' : 'INSERT',
+        exists ? 'UPDATE' : 'INSERT',
         'KEHOACH_MOC',
-        code,
-        existing ? `${existing.TuNgay}..${existing.DenNgay} (${existing.TrangThai})` : '',
-        `${item.TenMoc} (${item.TuNgay}..${item.DenNgay}, ${item.TrangThai})`,
-        tsNow
+        `${item.MaDot}|${item.MaMoc}`,
+        '{}',
+        JSON.stringify(item),
+        buildSystemTimestamp(systemDate, true)
       );
       setDb({ ...db, KEHOACH_MOC: nextList, NHATKY: nextLogs });
-      notify('success', `Đã lưu mốc kế hoạch ${code}.`);
+      notify('success', `Đã lưu mốc kế hoạch ${item.MaMoc}.`);
       return true;
     },
-    [currentUser, db, notify, systemDate]
+    [currentUser, db, guardPerm, notify, systemDate]
   );
 
   const upsertKeHoach = useCallback(
-    async (item: KEHOACH_TIEPNHAN) => {
-      if (!currentUser || !db) return;
-      const existing = db.KEHOACH_TIEPNHAN.find(
+    async (item: KEHOACH_TIEPNHAN): Promise<boolean> => {
+      if (!db || !currentUser || !guardPerm('CN1.3', 'U')) return false;
+      const exists = db.KEHOACH_TIEPNHAN.some(
         (k) => k.MaDot === item.MaDot && k.MaDV === item.MaDV
       );
-      const nextList = existing
+      const nextList = exists
         ? db.KEHOACH_TIEPNHAN.map((k) =>
             k.MaDot === item.MaDot && k.MaDV === item.MaDV ? item : k
           )
         : [...db.KEHOACH_TIEPNHAN, item];
-
-      const tsNow = buildSystemTimestamp(systemDate);
       const nextLogs = await appendAuditAsync(
         db.NHATKY,
         currentUser.MaND,
-        existing ? 'UPDATE' : 'INSERT',
+        exists ? 'UPDATE' : 'INSERT',
         'KEHOACH_TIEPNHAN',
-        `${item.MaDot}-${item.MaDV}`,
-        existing ? `SoHoSoDuKien=${existing.SoHoSoDuKien}, HanGui=${existing.HanGui}` : '',
-        `SoHoSoDuKien=${item.SoHoSoDuKien}, HanGui=${item.HanGui}`,
-        tsNow
+        `${item.MaDot}|${item.MaDV}`,
+        '{}',
+        JSON.stringify(item),
+        buildSystemTimestamp(systemDate, true)
       );
       setDb({ ...db, KEHOACH_TIEPNHAN: nextList, NHATKY: nextLogs });
-      notify('success', `Đã cập nhật kế hoạch tiếp nhận cho đơn vị ${item.MaDV}.`);
+      notify('success', `Đã lưu kế hoạch đơn vị ${item.MaDV}.`);
+      return true;
     },
-    [currentUser, db, notify, systemDate]
+    [currentUser, db, guardPerm, notify, systemDate]
   );
 
   const updateThamSo = useCallback(
-    async (maThamSo: string, giaTriMoi: string): Promise<boolean> => {
-      if (!currentUser || !db) return false;
-      const existing = db.THAMSO.find((t) => t.MaThamSo === maThamSo);
-      if (!existing) return false;
-      const trimmed = giaTriMoi.trim();
-      if (existing.KieuDuLieu === 'number' && !Number.isFinite(Number(trimmed))) {
-        notify('error', `Giá trị tham số ${maThamSo} phải là số hợp lệ.`);
+    async (tenThamSo: string, newGiaTri: string | number): Promise<boolean> => {
+      if (!db || !currentUser || !guardPerm('CN1.4', 'U')) return false;
+      const old = db.THAMSO.find((t) => t.TenThamSo === tenThamSo);
+      if (!old) return false;
+      const numVal = typeof newGiaTri === 'number' ? newGiaTri : Number.parseFloat(newGiaTri);
+      if (!Number.isFinite(numVal)) {
+        notify('error', 'Giá trị tham số (THAMSO.GiaTri) phải là số thực hợp lệ.');
         return false;
       }
-      const tsNow = buildSystemTimestamp(systemDate);
+      const ts = buildSystemTimestamp(systemDate, true);
+      const nextList = db.THAMSO.map((t) =>
+        t.TenThamSo === tenThamSo
+          ? { ...t, GiaTri: numVal, NguoiSua: currentUser.MaND, NgaySua: ts.slice(0, 19) }
+          : t
+      );
       const nextLogs = await appendAuditAsync(
         db.NHATKY,
         currentUser.MaND,
         'UPDATE',
         'THAMSO',
-        maThamSo,
-        `GiaTri=${existing.GiaTri}`,
-        `GiaTri=${trimmed}`,
-        tsNow
+        tenThamSo,
+        JSON.stringify({ GiaTri: old.GiaTri }),
+        JSON.stringify({ GiaTri: numVal }),
+        ts
       );
-      setDb({
-        ...db,
-        THAMSO: db.THAMSO.map((t) =>
-          t.MaThamSo === maThamSo ? { ...t, GiaTri: trimmed } : t
-        ),
-        NHATKY: nextLogs,
-      });
-      notify('success', `Đã cập nhật tham số ${maThamSo} = ${trimmed}.`);
+      setDb({ ...db, THAMSO: nextList, NHATKY: nextLogs });
+      notify('success', `Đã cập nhật tham số ${tenThamSo} = ${numVal}.`);
       return true;
     },
-    [currentUser, db, notify, systemDate]
+    [currentUser, db, guardPerm, notify, systemDate]
   );
 
-  // --- Hồ sơ sơ tuyển (CN2.1/2.2/2.4): Tiếp nhận đơn lẻ sinh mã HS26-0001 + hạn bổ sung ---
+  // ============================================================================
+  // INTAKE (CN2.1, CN2.2, CN2.4)
+  // ============================================================================
   const receiveSingleApplication = useCallback(
-    async (
-      draft: IntakeCandidateDraft
-    ): Promise<{ ok: boolean; error?: string; received?: ReceivedApplicationSummary }> => {
-      if (!currentUser || !db) return { ok: false, error: 'Chưa đăng nhập.' };
-      const evaluation = await evaluateIntakeRulesAsync(draft, db);
-      if (!evaluation.canAccept || !evaluation.assignedStatus || !evaluation.cccdHmacHex) {
-        return {
-          ok: false,
-          error:
-            evaluation.blockingErrors[0] ?? 'Hồ sơ không đạt quy tắc kiểm tra bắt buộc.',
-        };
+    async (input: {
+      MaDot: string;
+      MaDV: string;
+      SoCongVan: string;
+      HoTen: string;
+      NgaySinh: string;
+      GioiTinh: GioiTinh;
+      SoCCCD: string;
+      MaTinh: string;
+      MaKV: string;
+      MaDT?: string;
+      DiaChi: string;
+      SoDienThoai: string;
+      Email?: string;
+      MaNganh: string;
+      MaToHop: ToHopXetTuyen;
+      KQLyLich: 'DAT' | 'KHONG_DAT';
+      PhanLoaiSK: number;
+      KQSucKhoe: 'DAT' | 'KHONG_DAT';
+      DiemMon1: number;
+      DiemMon2: number;
+      DiemMon3: number;
+      GiayToCoSan: string[];
+      GhiChu?: string;
+    }): Promise<
+      { ok: true; summary: ReceivedApplicationSummary } | { ok: false; error: string }
+    > => {
+      if (!db || !currentUser || !guardPerm('CN2.1', 'C')) {
+        return { ok: false, error: 'Không có quyền tiếp nhận hồ sơ.' };
       }
 
-      const dotObj = db.DOTTS.find((d) => d.MaDot === draft.MaDot);
-      const namTS = dotObj?.NamTS ?? 2026;
-      const maHS = generateNextMaHS(
-        db.HOSO.map((h) => h.MaHS),
-        namTS
-      );
-      const maTS = nextSequentialCode(
-        db.THISINH_CB.map((t) => t.MaTS),
-        `TS${namTS}`,
-        3
-      );
-      const today = systemDate;
-      const nowStamp = buildSystemTimestamp(systemDate);
-      const cccdClean = draft.CCCD.replace(/\s+/g, '');
-      const masked = maskCCCD(cccdClean);
-      const missingLabels = evaluation.missingDocuments.map((d) => d.label);
-      const assignedStatus = evaluation.assignedStatus;
-      const hanBoSungDays = getThamSoNumber(db.THAMSO, 'HAN_BO_SUNG_GIAY_TO_NGAY', 5);
-      const hanBoSung =
-        assignedStatus === 'CHO_BO_SUNG'
-          ? computeSupplementDeadline(today, hanBoSungDays)
-          : undefined;
+      const cccdHash = await hmacSha256Hex(input.SoCCCD.trim());
+      const validation = validateCandidateIntake({
+        hoTen: input.HoTen,
+        ngaySinh: input.NgaySinh,
+        gioiTinh: input.GioiTinh,
+        soCCCD: input.SoCCCD,
+        maDot: input.MaDot,
+        maNganh: input.MaNganh,
+        maToHop: input.MaToHop,
+        db,
+        cccdHash,
+      });
 
-      const [diaChiEnc, sucKhoeEnc, lyLichEnc, initialMac] = await Promise.all([
-        encryptAesGcm(draft.DiaChi.trim()),
-        encryptAesGcm(
-          `${draft.SucKhoeDat ? 'Đạt chuẩn' : 'Không đạt'} — ${draft.SucKhoeMoTa.trim()}`
-        ),
-        encryptAesGcm(
-          `${draft.LyLichDat ? 'Đạt chuẩn' : 'Không đạt'} — ${draft.LyLichMoTa.trim()}`
-        ),
-        computeIntegrityMac({
-          MaHS: maHS,
-          MaTS: maTS,
-          MaDot: draft.MaDot,
-          MaNganh: draft.MaNganh,
-          ToHop: draft.ToHop,
-          DiemXetTuyen: Number(draft.DiemXetTuyen.toFixed(2)),
-          TrangThai: 'DA_NHAN',
-          NgayNhan: today,
-        }),
+      if (!validation.ok) {
+        return { ok: false, error: validation.errors.join(' ') };
+      }
+
+      const requiredDocs = db.LOAIGIAYTO.filter((g) => g.BatBuoc === 1);
+      const missingDocs = requiredDocs.filter((g) => !input.GiayToCoSan.includes(g.MaLoaiGT));
+      const dtResult = evaluatePreliminaryDecisionTable({
+        duGiayToBatBuoc: missingDocs.length === 0,
+        lyLichDat: input.KQLyLich === 'DAT',
+        sucKhoeDat: input.KQSucKhoe === 'DAT' && input.PhanLoaiSK <= 2,
+        tuoiHopLe: validation.age.isValid,
+      });
+
+      const dotObj = db.DOTTS.find((d) => d.MaDot === input.MaDot);
+      const ts = buildSystemTimestamp(systemDate);
+      const tsMs = buildSystemTimestamp(systemDate, true);
+      const newMaTS = nextAutoIncrementId(db.THISINH_CB.map((t) => t.MaTS));
+      const newMaHS = generateNextMaHS(
+        db.HOSO.map((h) => h.MaHS),
+        dotObj?.NamTS ?? 2026
+      );
+      const cleanSoCongVan = input.SoCongVan.trim() || `CV-${input.MaDV}-001`;
+
+      const [cccdEnc, diaChiEnc, phoneEnc, phoneBam, emailEnc] = await Promise.all([
+        encryptAesGcm(input.SoCCCD.trim()),
+        encryptAesGcm(input.DiaChi.trim() || 'Chưa cập nhật'),
+        encryptAesGcm(input.SoDienThoai.trim() || '0900000000'),
+        hmacSha256Hex(input.SoDienThoai.trim() || '0900000000'),
+        input.Email?.trim() ? encryptAesGcm(input.Email.trim()) : Promise.resolve(undefined),
       ]);
 
-      const dvObj = db.DONVI_ST.find((d) => d.MaDV === draft.MaDV);
-      const newCb: THISINH_CB = {
-        MaTS: maTS,
-        HoTen: draft.HoTen.trim(),
-        NgaySinh: draft.NgaySinh,
-        GioiTinh: draft.GioiTinh,
-        Vung: draft.Vung,
-        MaDV: draft.MaDV,
-        MaTinh: dvObj?.MaTinh ?? (draft.Vung === 'MienBac' ? 'HN' : 'HCM'),
-        MaDT: draft.MaDV === 'DV_C' ? 'DT06' : 'DT00',
-        MaKV: 'KV2',
-      };
-      const newBm: THISINH_BM = {
-        MaTS: maTS,
-        CCCD_Hash: evaluation.cccdHmacHex,
-        CCCD_Masked: masked,
-        DiaChi_Enc: diaChiEnc,
-        SucKhoe_Enc: sucKhoeEnc,
-        LyLich_Enc: lyLichEnc,
-      };
-      const newHoso: HOSO = {
-        MaHS: maHS,
-        MaTS: maTS,
-        MaDot: draft.MaDot,
-        MaDV: draft.MaDV,
-        MaNganh: draft.MaNganh,
-        ToHop: draft.ToHop,
-        DiemXetTuyen: Number(draft.DiemXetTuyen.toFixed(2)),
-        TrangThai: 'DA_NHAN',
-        NgayNhan: today,
-        SoCongVan: draft.SoCongVan.trim(),
-        GiayToThieu: missingLabels.length > 0 ? missingLabels : undefined,
-        HanBoSung: hanBoSung,
-        NguoiTao: currentUser.MaND,
-        NgayTao: nowStamp,
-        NguoiSua: currentUser.MaND,
-        NgaySua: nowStamp,
-        MaKiemTra: initialMac,
+      const newTsCb: THISINH_CB = {
+        MaTS: newMaTS,
+        HoTen: input.HoTen.trim(),
+        NgaySinh: input.NgaySinh,
+        GioiTinh: input.GioiTinh,
+        MaTinh: input.MaTinh,
+        MaKV: input.MaKV,
+        MaDT: input.MaDT || undefined,
+        LaQuanNhan: 0,
+        DaAnDanh: 0,
       };
 
-      const checkedSet = new Set(draft.CheckedDocIds);
-      const newDocs: HOSO_GIAYTO[] = db.LOAIGIAYTO.filter((g) => g.BatBuoc).map((g) => ({
-        MaHS: maHS,
-        MaLoaiGT: g.MaLoaiGT,
-        DaNop: checkedSet.has(g.MaLoaiGT),
-        HopLe: checkedSet.has(g.MaLoaiGT) && assignedStatus !== 'TRA_LAI',
-        GhiChu: checkedSet.has(g.MaLoaiGT) ? 'Đã tiếp nhận' : 'Chưa nộp',
+      const newTsBm: THISINH_BM = {
+        MaTS: newMaTS,
+        SoCCCD_MaHoa: cccdEnc,
+        SoCCCD_Bam: cccdHash,
+        DiaChi_MaHoa: diaChiEnc,
+        SoDienThoai_MaHoa: phoneEnc,
+        SoDienThoai_Bam: phoneBam,
+        Email_MaHoa: emailEnc,
+      };
+
+      const phanLoaiSk = Math.min(6, Math.max(1, Math.round(input.PhanLoaiSK))) as PhanLoaiSucKhoe;
+      const draftHoso = {
+        MaHS: newMaHS,
+        MaTS: newMaTS,
+        MaDot: input.MaDot,
+        MaDV: input.MaDV,
+        MaNganh: input.MaNganh,
+        MaToHop: input.MaToHop,
+        SoCongVan: cleanSoCongVan,
+        NgayNhan: systemDate,
+        KQLyLich: input.KQLyLich,
+        PhanLoaiSK: phanLoaiSk,
+        KQSucKhoe: input.KQSucKhoe,
+        TrangThai: dtResult.targetStatus,
+        DiemRuiRo: 0,
+        DangXacMinh: 0 as const,
+        NguoiTao: currentUser.MaND,
+        NgayTao: ts,
+      };
+      const hosoMac = await computeFnBamHoSoAsync(draftHoso);
+      const newHoso: HOSO = {
+        ...draftHoso,
+        MaKiemTra: hosoMac,
+      };
+
+      const newDocs: HOSO_GIAYTO[] = db.LOAIGIAYTO.map((gt: LOAIGIAYTO) => ({
+        MaHS: newMaHS,
+        MaLoaiGT: gt.MaLoaiGT,
+        SoBan: input.GiayToCoSan.includes(gt.MaLoaiGT) ? 1 : 0,
+        BanGoc: gt.MaLoaiGT === 'GT01' || gt.MaLoaiGT === 'GT02' ? 1 : 0,
+        TinhTrang: input.GiayToCoSan.includes(gt.MaLoaiGT) ? 'HOP_LE' : 'THIEU',
       }));
 
-      const threshold = getThamSoNumber(db.THAMSO, 'NGUONG_GIAM_UU_TIEN', 22.5);
-      const { diemUuTienQuyDoi } = computeAdmissionScore(draft.DiemXetTuyen, 0.25, threshold);
-      const mons = db.TOHOP_MON.filter((m) => m.MaToHop === draft.ToHop).map((m) => m.MaMon);
-      const s1 = Number((draft.DiemXetTuyen / 3).toFixed(2));
-      const newDiemThi: DIEMTHI[] = (mons.length === 3 ? mons : ['TOAN', 'LY', 'HOA']).map(
-        (m, idx) => ({
-          MaHS: maHS,
-          MaMon: m,
-          Diem: idx === 2 ? Number((draft.DiemXetTuyen - s1 * 2).toFixed(2)) : s1,
-          NamThi: namTS,
-          NguonDuLieu: 'NhapTay',
-        })
-      );
-      const newNV: NGUYENVONG = {
-        MaNV: nextSequentialCode(
-          db.NGUYENVONG.map((n) => n.MaNV),
-          `NV${namTS}`,
-          3
-        ),
-        MaHS: maHS,
-        ThuTuNV: 1,
-        MaNganh: draft.MaNganh,
-        MaToHop: draft.ToHop,
-        DiemToHop: Number(draft.DiemXetTuyen.toFixed(2)),
-        DiemUuTienGoc: 0.25,
-        DiemUuTienQuyDoi: diemUuTienQuyDoi,
-        DiemXetTuyen: Number(draft.DiemXetTuyen.toFixed(2)),
-        KetQua: 'ChoXet',
+      const mons = db.TOHOP_MON.filter((tm) => tm.MaToHop === input.MaToHop).map((tm) => tm.MaMon);
+      const monCodes =
+        mons.length === 3 ? mons : ['TOAN', 'LY', input.MaToHop === 'A01' ? 'ANH' : 'HOA'];
+      const scores = [input.DiemMon1, input.DiemMon2, input.DiemMon3];
+      const newDiemThi: DIEMTHI[] = monCodes.map((maMon, i) => ({
+        MaTS: newMaTS,
+        NamThi: dotObj?.NamTS ?? 2026,
+        MaMon: maMon,
+        Diem: scores[i] ?? 0,
+      }));
+
+      const nguongGiam = getThamSoNumber(db.THAMSO, 'NguongGiamUT', 22.5);
+      const utDT = input.MaDT
+        ? db.DOITUONG_UT.find((d) => d.MaDT === input.MaDT)?.DiemUT ?? 0
+        : 0;
+      const utKV = db.KHUVUC_UT.find((k) => k.MaKV === input.MaKV)?.DiemUT ?? 0;
+      const total3 = Math.round((scores[0] + scores[1] + scores[2]) * 100) / 100;
+      const { diemXetTuyen } = computeAdmissionScore(total3, utDT + utKV, nguongGiam);
+
+      const nvMac = await computeIntegrityMac({
+        MaHS: newMaHS,
+        ThuTu: 1,
+        MaNganh: input.MaNganh,
+        MaToHop: input.MaToHop,
+        DiemXetTuyen: diemXetTuyen,
+      });
+      const newNv: NGUYENVONG = {
+        MaHS: newMaHS,
+        ThuTu: 1,
+        MaNganh: input.MaNganh,
+        MaToHop: input.MaToHop,
+        DiemXetTuyen: diemXetTuyen,
         NguoiTao: currentUser.MaND,
-        NgayTao: nowStamp,
-        NguoiSua: currentUser.MaND,
-        NgaySua: nowStamp,
-        MaKiemTra: initialMac,
+        NgayTao: ts,
+        MaKiemTra: nvMac,
       };
 
-      const td1 = nextSequentialCode(
-        db.THEODOI_HS.map((t) => t.MaTD),
-        'TD',
-        4
-      );
-      const logsAfterInsert = await appendAuditAsync(
+      const hanBoSung =
+        dtResult.targetStatus === 'CHO_BO_SUNG' ? addDaysIso(systemDate, 5) : undefined;
+      let nextPhieuBoSung: PHIEU_BOSUNG[] = db.PHIEU_BOSUNG;
+      let nextPhieuBoSungCt: PHIEU_BOSUNG_CT[] = db.PHIEU_BOSUNG_CT;
+
+      if (dtResult.targetStatus === 'CHO_BO_SUNG') {
+        const newMaPhieu = nextAutoIncrementId(db.PHIEU_BOSUNG.map((p) => p.MaPhieu));
+        nextPhieuBoSung = [
+          ...db.PHIEU_BOSUNG,
+          {
+            MaPhieu: newMaPhieu,
+            MaHS: newMaHS,
+            NgayLap: systemDate,
+            HanBoSung: hanBoSung!,
+            NguoiLap: currentUser.MaND,
+            TrangThai: 'MO',
+          },
+        ];
+        nextPhieuBoSungCt = [
+          ...db.PHIEU_BOSUNG_CT,
+          ...missingDocs.map((d) => ({
+            MaPhieu: newMaPhieu,
+            MaLoaiGT: d.MaLoaiGT,
+            DaBoSung: 0 as const,
+          })),
+        ];
+      }
+
+      const maTD1 = nextAutoIncrementId(db.THEODOI_HS.map((t) => t.MaTD));
+      const td1: THEODOI_HS = {
+        MaTD: maTD1,
+        MaHS: newMaHS,
+        ThoiDiem: ts,
+        TrangThaiMoi: 'DA_NHAN',
+        NguoiThucHien: currentUser.MaND,
+        GhiChu: `Tiếp nhận hồ sơ theo công văn ${cleanSoCongVan}`,
+      };
+      const td2: THEODOI_HS = {
+        MaTD: maTD1 + 1,
+        MaHS: newMaHS,
+        ThoiDiem: ts,
+        TrangThaiCu: 'DA_NHAN',
+        TrangThaiMoi: dtResult.targetStatus,
+        NguoiThucHien: currentUser.MaND,
+        GhiChu: `${dtResult.explanation}${input.GhiChu ? ` — ${input.GhiChu}` : ''}`,
+      };
+
+      const nextLogs = await appendAuditAsync(
         db.NHATKY,
         currentUser.MaND,
         'INSERT',
         'HOSO',
-        maHS,
-        '',
-        `Tiếp nhận ${maHS} (${draft.HoTen.trim()}, CV ${draft.SoCongVan.trim()}, Cột ${evaluation.decisionColumn}) — DA_NHAN`,
-        nowStamp
+        newMaHS,
+        '{}',
+        JSON.stringify({
+          MaHS: newMaHS,
+          MaTS: newMaTS,
+          TrangThai: dtResult.targetStatus,
+          DecisionColumn: dtResult.columnId,
+        }),
+        tsMs
       );
 
-      const stagedDb: DatabaseState = {
+      setDb({
         ...db,
-        THISINH_CB: [newCb, ...db.THISINH_CB],
-        THISINH_BM: [newBm, ...db.THISINH_BM],
-        HOSO: [newHoso, ...db.HOSO],
+        CONGVAN: ensureCongVanRow(db.CONGVAN, input.MaDV, cleanSoCongVan, systemDate, 1),
+        THISINH_CB: [...db.THISINH_CB, newTsCb],
+        THISINH_BM: [...db.THISINH_BM, newTsBm],
+        HOSO: [...db.HOSO, newHoso],
         HOSO_GIAYTO: [...db.HOSO_GIAYTO, ...newDocs],
         DIEMTHI: [...db.DIEMTHI, ...newDiemThi],
-        NGUYENVONG: [...db.NGUYENVONG, newNV],
-        THEODOI_HS: [
-          ...db.THEODOI_HS,
-          {
-            MaTD: td1,
-            MaHS: maHS,
-            ThoiGian: nowStamp,
-            TrangThaiMoi: 'DA_NHAN',
-            NguoiThucHien: currentUser.HoTen,
-            GhiChu: `Tiếp nhận hồ sơ theo công văn ${draft.SoCongVan.trim()} (${draft.MaDV})`,
-          },
-        ],
-        NHATKY: logsAfterInsert,
+        NGUYENVONG: [...db.NGUYENVONG, newNv],
+        PHIEU_BOSUNG: nextPhieuBoSung,
+        PHIEU_BOSUNG_CT: nextPhieuBoSungCt,
+        THEODOI_HS: appendTheoDoiOnly(appendTheoDoiOnly(db.THEODOI_HS, td1), td2),
+        NHATKY: nextLogs,
+      });
+
+      notify('success', `Đã tiếp nhận hồ sơ ${newMaHS} → ${dtResult.targetStatus}.`);
+      return {
+        ok: true,
+        summary: {
+          MaHS: newMaHS,
+          MaTS: newMaTS,
+          HoTen: newTsCb.HoTen,
+          CCCD_Masked: maskCCCD(input.SoCCCD),
+          MaDot: input.MaDot,
+          MaDV: input.MaDV,
+          SoCongVan: cleanSoCongVan,
+          MaNganh: input.MaNganh,
+          MaToHop: input.MaToHop,
+          DiemXetTuyen: diemXetTuyen,
+          TrangThai: dtResult.targetStatus,
+          NgayNhan: systemDate,
+          HanBoSung: hanBoSung,
+          DecisionColumnId: dtResult.columnId,
+          GiayToThieu: missingDocs.map((d) => d.TenLoaiGT),
+          LyDo: dtResult.explanation,
+        },
       };
-
-      const note = draft.GhiChu.trim()
-        ? `${evaluation.summaryReason} ${draft.GhiChu.trim()}`
-        : evaluation.summaryReason;
-      const transRes = await chuyenTrangThai(
-        stagedDb,
-        maHS,
-        assignedStatus,
-        { MaND: currentUser.MaND, HoTen: currentUser.HoTen, MaNhom: currentUser.MaNhom },
-        note,
-        {
-          thoiGian: nowStamp,
-          giayToThieu: missingLabels.length > 0 ? missingLabels : undefined,
-        }
-      );
-
-      if (!transRes.ok) {
-        return { ok: false, error: transRes.error };
-      }
-
-      setDb(transRes.nextDb);
-
-      const summary: ReceivedApplicationSummary = {
-        MaHS: maHS,
-        MaTS: maTS,
-        HoTen: draft.HoTen.trim(),
-        CCCD_Masked: masked,
-        MaDot: draft.MaDot,
-        MaDV: draft.MaDV,
-        SoCongVan: draft.SoCongVan.trim(),
-        MaNganh: draft.MaNganh,
-        ToHop: draft.ToHop,
-        DiemXetTuyen: Number(draft.DiemXetTuyen.toFixed(2)),
-        TrangThai: assignedStatus,
-        NgayNhan: today,
-        HanBoSung: hanBoSung,
-        DecisionColumnId: evaluation.decisionColumn,
-        GiayToThieu: missingLabels,
-        LyDo: evaluation.summaryReason,
-      };
-
-      notify(
-        'success',
-        `Đã tiếp nhận ${maHS} (${draft.HoTen.trim()}) — ${assignedStatus} [${evaluation.decisionColumn}].`
-      );
-      return { ok: true, received: summary };
     },
-    [currentUser, db, notify, systemDate]
+    [currentUser, db, guardPerm, notify, systemDate]
   );
 
   const receiveBatchApplications = useCallback(
     async (
-      drafts: IntakeCandidateDraft[],
-      batchFileName: string,
-      declaredDispatchCount?: number
-    ): Promise<ReceivedApplicationSummary[]> => {
-      if (!currentUser || !db) return [];
-
-      // CN2.1: Kiểm tra đối khớp số dòng trong lô với số hồ sơ ghi trong công văn
-      if (declaredDispatchCount !== undefined) {
-        const countCheck = validateBatchDispatchCount(drafts.length, declaredDispatchCount);
-        if (!countCheck.matches) {
-          notify('error', countCheck.message);
-          return [];
-        }
+      maDot: string,
+      maDV: string,
+      soCongVan: string,
+      rows: Array<{
+        HoTen: string;
+        NgaySinh: string;
+        GioiTinh: GioiTinh;
+        SoCCCD: string;
+        MaTinh: string;
+        MaKV: string;
+        MaDT?: string;
+        MaNganh: string;
+        MaToHop: ToHopXetTuyen;
+        KQLyLich: 'DAT' | 'KHONG_DAT';
+        PhanLoaiSK: number;
+        KQSucKhoe: 'DAT' | 'KHONG_DAT';
+        DiemMon1: number;
+        DiemMon2: number;
+        DiemMon3: number;
+        DuGiayTo: boolean;
+      }>
+    ): Promise<{
+      accepted: ReceivedApplicationSummary[];
+      rejected: Array<{ row: number; reason: string }>;
+    }> => {
+      if (!db || !currentUser || !guardPerm('CN2.1', 'C')) {
+        return { accepted: [], rejected: [{ row: 0, reason: 'Không có quyền tiếp nhận lô.' }] };
       }
 
-      const seenBatchHashes = new Set<string>();
-      const acceptedSummaries: ReceivedApplicationSummary[] = [];
-      let workingDb: DatabaseState = db;
-      const today = systemDate;
-      const nowStamp = buildSystemTimestamp(systemDate);
+      const accepted: ReceivedApplicationSummary[] = [];
+      const rejected: Array<{ row: number; reason: string }> = [];
+      const cleanSoCongVan = soCongVan.trim() || `CV-${maDV}-LO`;
 
-      for (const draft of drafts) {
-        const evalRes = await evaluateIntakeRulesAsync(draft, workingDb, seenBatchHashes);
-        if (!evalRes.canAccept || !evalRes.assignedStatus || !evalRes.cccdHmacHex) {
+      let workingDb = { ...db };
+      const allRequiredCodes = db.LOAIGIAYTO.filter((g) => g.BatBuoc === 1).map((g) => g.MaLoaiGT);
+      const partialCodes = allRequiredCodes.slice(0, Math.max(1, allRequiredCodes.length - 1));
+      const dotObj = db.DOTTS.find((d) => d.MaDot === maDot);
+      const ts = buildSystemTimestamp(systemDate);
+      const tsMs = buildSystemTimestamp(systemDate, true);
+      const nguongGiam = getThamSoNumber(db.THAMSO, 'NguongGiamUT', 22.5);
+
+      for (let idx = 0; idx < rows.length; idx += 1) {
+        const r = rows[idx];
+        const cccdHash = await hmacSha256Hex(r.SoCCCD.trim());
+        const validation = validateCandidateIntake({
+          hoTen: r.HoTen,
+          ngaySinh: r.NgaySinh,
+          gioiTinh: r.GioiTinh,
+          soCCCD: r.SoCCCD,
+          maDot,
+          maNganh: r.MaNganh,
+          maToHop: r.MaToHop,
+          db: workingDb,
+          cccdHash,
+        });
+        if (!validation.ok) {
+          rejected.push({ row: idx + 1, reason: validation.errors.join(' ') });
           continue;
         }
-        seenBatchHashes.add(evalRes.cccdHmacHex);
 
-        const dotObj = workingDb.DOTTS.find((d) => d.MaDot === draft.MaDot);
-        const namTS = dotObj?.NamTS ?? 2026;
-        const maHS = generateNextMaHS(
+        const giayTo = r.DuGiayTo ? allRequiredCodes : partialCodes;
+        const missingDocs = db.LOAIGIAYTO.filter(
+          (g) => g.BatBuoc === 1 && !giayTo.includes(g.MaLoaiGT)
+        );
+        const dtResult = evaluatePreliminaryDecisionTable({
+          duGiayToBatBuoc: missingDocs.length === 0,
+          lyLichDat: r.KQLyLich === 'DAT',
+          sucKhoeDat: r.KQSucKhoe === 'DAT' && r.PhanLoaiSK <= 2,
+          tuoiHopLe: validation.age.isValid,
+        });
+
+        const newMaTS = nextAutoIncrementId(workingDb.THISINH_CB.map((t) => t.MaTS));
+        const newMaHS = generateNextMaHS(
           workingDb.HOSO.map((h) => h.MaHS),
-          namTS
+          dotObj?.NamTS ?? 2026
         );
-        const maTS = nextSequentialCode(
-          workingDb.THISINH_CB.map((t) => t.MaTS),
-          `TS${namTS}`,
-          3
-        );
-        const cccdClean = draft.CCCD.replace(/\s+/g, '');
-        const masked = maskCCCD(cccdClean);
-        const missingLabels = evalRes.missingDocuments.map((d) => d.label);
-        const hanBoSungDays = getThamSoNumber(workingDb.THAMSO, 'HAN_BO_SUNG_GIAY_TO_NGAY', 5);
-        const hanBoSung =
-          evalRes.assignedStatus === 'CHO_BO_SUNG'
-            ? computeSupplementDeadline(today, hanBoSungDays)
-            : undefined;
 
-        const [diaChiEnc, sucKhoeEnc, lyLichEnc, initialMac] = await Promise.all([
-          encryptAesGcm(draft.DiaChi.trim()),
-          encryptAesGcm(
-            `${draft.SucKhoeDat ? 'Đạt chuẩn' : 'Không đạt'} — ${draft.SucKhoeMoTa}`
-          ),
-          encryptAesGcm(
-            `${draft.LyLichDat ? 'Đạt chuẩn' : 'Không đạt'} — ${draft.LyLichMoTa}`
-          ),
-          computeIntegrityMac({
-            MaHS: maHS,
-            MaTS: maTS,
-            MaDot: draft.MaDot,
-            MaNganh: draft.MaNganh,
-            ToHop: draft.ToHop,
-            DiemXetTuyen: Number(draft.DiemXetTuyen.toFixed(2)),
-            TrangThai: 'DA_NHAN',
-            NgayNhan: today,
-          }),
+        const [cccdEnc, diaChiEnc, phoneEnc, phoneBam] = await Promise.all([
+          encryptAesGcm(r.SoCCCD.trim()),
+          encryptAesGcm(`Đơn vị ${maDV}`),
+          encryptAesGcm('0912000000'),
+          hmacSha256Hex('0912000000'),
         ]);
 
-        const dvObj = workingDb.DONVI_ST.find((d) => d.MaDV === draft.MaDV);
-        const checkedSet = new Set(draft.CheckedDocIds);
-        const newDocs: HOSO_GIAYTO[] = workingDb.LOAIGIAYTO.filter((g) => g.BatBuoc).map(
-          (g) => ({
-            MaHS: maHS,
-            MaLoaiGT: g.MaLoaiGT,
-            DaNop: checkedSet.has(g.MaLoaiGT),
-            HopLe: checkedSet.has(g.MaLoaiGT) && evalRes.assignedStatus !== 'TRA_LAI',
-            GhiChu: checkedSet.has(g.MaLoaiGT) ? 'Đã tiếp nhận (theo lô)' : 'Chưa nộp',
-          })
+        const phanLoaiSk = Math.min(6, Math.max(1, Math.round(r.PhanLoaiSK))) as PhanLoaiSucKhoe;
+        const draftHoso = {
+          MaHS: newMaHS,
+          MaTS: newMaTS,
+          MaDot: maDot,
+          MaDV: maDV,
+          MaNganh: r.MaNganh,
+          MaToHop: r.MaToHop,
+          SoCongVan: cleanSoCongVan,
+          NgayNhan: systemDate,
+          KQLyLich: r.KQLyLich,
+          PhanLoaiSK: phanLoaiSk,
+          KQSucKhoe: r.KQSucKhoe,
+          TrangThai: dtResult.targetStatus,
+          DiemRuiRo: 0,
+          DangXacMinh: 0 as const,
+          NguoiTao: currentUser.MaND,
+          NgayTao: ts,
+        };
+        const hosoMac = await computeFnBamHoSoAsync(draftHoso);
+        const newHoso: HOSO = { ...draftHoso, MaKiemTra: hosoMac };
+
+        const newTsCb: THISINH_CB = {
+          MaTS: newMaTS,
+          HoTen: r.HoTen.trim(),
+          NgaySinh: r.NgaySinh,
+          GioiTinh: r.GioiTinh,
+          MaTinh: r.MaTinh,
+          MaKV: r.MaKV,
+          MaDT: r.MaDT || undefined,
+          LaQuanNhan: 0,
+          DaAnDanh: 0,
+        };
+        const newTsBm: THISINH_BM = {
+          MaTS: newMaTS,
+          SoCCCD_MaHoa: cccdEnc,
+          SoCCCD_Bam: cccdHash,
+          DiaChi_MaHoa: diaChiEnc,
+          SoDienThoai_MaHoa: phoneEnc,
+          SoDienThoai_Bam: phoneBam,
+        };
+
+        const newDocs: HOSO_GIAYTO[] = db.LOAIGIAYTO.map((gt) => ({
+          MaHS: newMaHS,
+          MaLoaiGT: gt.MaLoaiGT,
+          SoBan: giayTo.includes(gt.MaLoaiGT) ? 1 : 0,
+          BanGoc: gt.MaLoaiGT === 'GT01' ? 1 : 0,
+          TinhTrang: giayTo.includes(gt.MaLoaiGT) ? 'HOP_LE' : 'THIEU',
+        }));
+
+        const mons = db.TOHOP_MON.filter((tm) => tm.MaToHop === r.MaToHop).map((tm) => tm.MaMon);
+        const monCodes = mons.length === 3 ? mons : ['TOAN', 'LY', 'HOA'];
+        const scores = [r.DiemMon1, r.DiemMon2, r.DiemMon3];
+        const newDiemThi: DIEMTHI[] = monCodes.map((maMon, i) => ({
+          MaTS: newMaTS,
+          NamThi: dotObj?.NamTS ?? 2026,
+          MaMon: maMon,
+          Diem: scores[i] ?? 0,
+        }));
+
+        const utDT = r.MaDT ? db.DOITUONG_UT.find((d) => d.MaDT === r.MaDT)?.DiemUT ?? 0 : 0;
+        const utKV = db.KHUVUC_UT.find((k) => k.MaKV === r.MaKV)?.DiemUT ?? 0;
+        const { diemXetTuyen } = computeAdmissionScore(
+          scores[0] + scores[1] + scores[2],
+          utDT + utKV,
+          nguongGiam
         );
 
-        const td1 = nextSequentialCode(
-          workingDb.THEODOI_HS.map((t) => t.MaTD),
-          'TD',
-          4
-        );
-        const logsAfterInsert = await appendAuditAsync(
+        const nvMac = await computeIntegrityMac({
+          MaHS: newMaHS,
+          ThuTu: 1,
+          MaNganh: r.MaNganh,
+          MaToHop: r.MaToHop,
+          DiemXetTuyen: diemXetTuyen,
+        });
+        const newNv: NGUYENVONG = {
+          MaHS: newMaHS,
+          ThuTu: 1,
+          MaNganh: r.MaNganh,
+          MaToHop: r.MaToHop,
+          DiemXetTuyen: diemXetTuyen,
+          NguoiTao: currentUser.MaND,
+          NgayTao: ts,
+          MaKiemTra: nvMac,
+        };
+
+        const hanBoSung =
+          dtResult.targetStatus === 'CHO_BO_SUNG' ? addDaysIso(systemDate, 5) : undefined;
+        let nextPbs = workingDb.PHIEU_BOSUNG;
+        let nextPbsCt = workingDb.PHIEU_BOSUNG_CT;
+        if (dtResult.targetStatus === 'CHO_BO_SUNG') {
+          const newMaPhieu = nextAutoIncrementId(workingDb.PHIEU_BOSUNG.map((p) => p.MaPhieu));
+          nextPbs = [
+            ...workingDb.PHIEU_BOSUNG,
+            {
+              MaPhieu: newMaPhieu,
+              MaHS: newMaHS,
+              NgayLap: systemDate,
+              HanBoSung: hanBoSung!,
+              NguoiLap: currentUser.MaND,
+              TrangThai: 'MO' as const,
+            },
+          ];
+          nextPbsCt = [
+            ...workingDb.PHIEU_BOSUNG_CT,
+            ...missingDocs.map((d) => ({
+              MaPhieu: newMaPhieu,
+              MaLoaiGT: d.MaLoaiGT,
+              DaBoSung: 0 as const,
+            })),
+          ];
+        }
+
+        const maTD = nextAutoIncrementId(workingDb.THEODOI_HS.map((t) => t.MaTD));
+        workingDb = {
+          ...workingDb,
+          THISINH_CB: [...workingDb.THISINH_CB, newTsCb],
+          THISINH_BM: [...workingDb.THISINH_BM, newTsBm],
+          HOSO: [...workingDb.HOSO, newHoso],
+          HOSO_GIAYTO: [...workingDb.HOSO_GIAYTO, ...newDocs],
+          DIEMTHI: [...workingDb.DIEMTHI, ...newDiemThi],
+          NGUYENVONG: [...workingDb.NGUYENVONG, newNv],
+          PHIEU_BOSUNG: nextPbs,
+          PHIEU_BOSUNG_CT: nextPbsCt,
+          THEODOI_HS: appendTheoDoiOnly(workingDb.THEODOI_HS, {
+            MaTD: maTD,
+            MaHS: newMaHS,
+            ThoiDiem: ts,
+            TrangThaiCu: 'DA_NHAN',
+            TrangThaiMoi: dtResult.targetStatus,
+            NguoiThucHien: currentUser.MaND,
+            GhiChu: `Tiếp nhận lô (${cleanSoCongVan}) — ${dtResult.explanation}`,
+          }),
+        };
+
+        accepted.push({
+          MaHS: newMaHS,
+          MaTS: newMaTS,
+          HoTen: r.HoTen,
+          CCCD_Masked: maskCCCD(r.SoCCCD),
+          MaDot: maDot,
+          MaDV: maDV,
+          SoCongVan: cleanSoCongVan,
+          MaNganh: r.MaNganh,
+          MaToHop: r.MaToHop,
+          DiemXetTuyen: diemXetTuyen,
+          TrangThai: dtResult.targetStatus,
+          NgayNhan: systemDate,
+          HanBoSung: hanBoSung,
+          DecisionColumnId: dtResult.columnId,
+          GiayToThieu: missingDocs.map((d) => d.TenLoaiGT),
+          LyDo: dtResult.explanation,
+        });
+      }
+
+      if (accepted.length > 0) {
+        const nextLogs = await appendAuditAsync(
           workingDb.NHATKY,
           currentUser.MaND,
           'INSERT',
           'HOSO',
-          maHS,
-          '',
-          `Nhập lô ${batchFileName}: ${maHS} (${draft.HoTen.trim()}, Cột ${evalRes.decisionColumn}) — DA_NHAN`,
-          nowStamp
+          `BATCH_${cleanSoCongVan}`,
+          '{}',
+          JSON.stringify({ accepted: accepted.length, rejected: rejected.length, maDV }),
+          tsMs
         );
-
-        const staged: DatabaseState = {
+        setDb({
           ...workingDb,
-          THISINH_CB: [
-            {
-              MaTS: maTS,
-              HoTen: draft.HoTen.trim(),
-              NgaySinh: draft.NgaySinh,
-              GioiTinh: draft.GioiTinh,
-              Vung: draft.Vung,
-              MaDV: draft.MaDV,
-              MaTinh: dvObj?.MaTinh ?? (draft.Vung === 'MienBac' ? 'HN' : 'HCM'),
-              MaDT: draft.MaDV === 'DV_C' ? 'DT06' : 'DT00',
-              MaKV: 'KV2',
-            },
-            ...workingDb.THISINH_CB,
-          ],
-          THISINH_BM: [
-            {
-              MaTS: maTS,
-              CCCD_Hash: evalRes.cccdHmacHex,
-              CCCD_Masked: masked,
-              DiaChi_Enc: diaChiEnc,
-              SucKhoe_Enc: sucKhoeEnc,
-              LyLich_Enc: lyLichEnc,
-            },
-            ...workingDb.THISINH_BM,
-          ],
-          HOSO: [
-            {
-              MaHS: maHS,
-              MaTS: maTS,
-              MaDot: draft.MaDot,
-              MaDV: draft.MaDV,
-              MaNganh: draft.MaNganh,
-              ToHop: draft.ToHop,
-              DiemXetTuyen: Number(draft.DiemXetTuyen.toFixed(2)),
-              TrangThai: 'DA_NHAN',
-              NgayNhan: today,
-              SoCongVan: draft.SoCongVan.trim(),
-              GiayToThieu: missingLabels.length > 0 ? missingLabels : undefined,
-              HanBoSung: hanBoSung,
-              NguoiTao: currentUser.MaND,
-              NgayTao: nowStamp,
-              NguoiSua: currentUser.MaND,
-              NgaySua: nowStamp,
-              MaKiemTra: initialMac,
-            },
-            ...workingDb.HOSO,
-          ],
-          HOSO_GIAYTO: [...workingDb.HOSO_GIAYTO, ...newDocs],
-          THEODOI_HS: [
-            ...workingDb.THEODOI_HS,
-            {
-              MaTD: td1,
-              MaHS: maHS,
-              ThoiGian: nowStamp,
-              TrangThaiMoi: 'DA_NHAN',
-              NguoiThucHien: currentUser.HoTen,
-              GhiChu: `Tiếp nhận theo lô ký số ${batchFileName} (CV ${draft.SoCongVan.trim()})`,
-            },
-          ],
-          NHATKY: logsAfterInsert,
-        };
-
-        const trans = await chuyenTrangThai(
-          staged,
-          maHS,
-          evalRes.assignedStatus,
-          { MaND: currentUser.MaND, HoTen: currentUser.HoTen, MaNhom: currentUser.MaNhom },
-          evalRes.summaryReason,
-          {
-            thoiGian: nowStamp,
-            giayToThieu: missingLabels.length > 0 ? missingLabels : undefined,
-          }
+          CONGVAN: ensureCongVanRow(
+            workingDb.CONGVAN,
+            maDV,
+            cleanSoCongVan,
+            systemDate,
+            accepted.length
+          ),
+          NHATKY: nextLogs,
+        });
+        notify(
+          'success',
+          `Tiếp nhận lô hoàn tất: ${accepted.length} hợp lệ, ${rejected.length} từ chối.`
         );
-
-        if (trans.ok) {
-          workingDb = trans.nextDb;
-          acceptedSummaries.push({
-            MaHS: maHS,
-            MaTS: maTS,
-            HoTen: draft.HoTen.trim(),
-            CCCD_Masked: masked,
-            MaDot: draft.MaDot,
-            MaDV: draft.MaDV,
-            SoCongVan: draft.SoCongVan.trim(),
-            MaNganh: draft.MaNganh,
-            ToHop: draft.ToHop,
-            DiemXetTuyen: Number(draft.DiemXetTuyen.toFixed(2)),
-            TrangThai: evalRes.assignedStatus,
-            NgayNhan: today,
-            HanBoSung: hanBoSung,
-            DecisionColumnId: evalRes.decisionColumn,
-            GiayToThieu: missingLabels,
-            LyDo: evalRes.summaryReason,
-          });
-        }
+      } else {
+        notify('error', `Không tiếp nhận được hồ sơ nào (${rejected.length} lỗi).`);
       }
 
-      if (acceptedSummaries.length === 0) {
-        notify('error', 'Không có hồ sơ nào trong lô đủ điều kiện tiếp nhận.');
-        return [];
-      }
-
-      setDb(workingDb);
-      notify(
-        'success',
-        `Đã tiếp nhận ${acceptedSummaries.length}/${drafts.length} hồ sơ (mã ${acceptedSummaries[0].MaHS}..${acceptedSummaries[acceptedSummaries.length - 1].MaHS}) từ ${batchFileName}.`
-      );
-      return acceptedSummaries;
+      return { accepted, rejected };
     },
-    [currentUser, db, notify, systemDate]
+    [currentUser, db, guardPerm, notify, systemDate]
   );
 
-  // Chuyển trạng thái hồ sơ qua hàm duy nhất chuyenTrangThai(...) + kiểm tra khóa mốc & HieuLucDen
+  // ============================================================================
+  // APPLICATION STATUS TRANSITION & LOCKS & CHANGE REQUESTS
+  // ============================================================================
   const updateApplicationStatus = useCallback(
     async (
       maHS: string,
-      nextStatus: TrangThaiHoSo,
+      trangThaiMoi: TrangThaiHoSo,
       ghiChu: string,
-      updatedScore?: number
-    ): Promise<boolean> => {
-      if (!currentUser || !db) return false;
+      options?: { hanBoSung?: string; skipLockCheck?: boolean }
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (!db || !currentUser) return { ok: false, error: 'Chưa đăng nhập.' };
       if (accountExpiry.expired) {
-        notify('error', accountExpiry.reason ?? 'Quyền tài khoản đã hết hiệu lực.');
-        return false;
+        return { ok: false, error: accountExpiry.reason ?? 'Tài khoản hết hiệu lực.' };
       }
 
-      const nowStamp = buildSystemTimestamp(systemDate);
-      const targetHoso = db.HOSO.find((h) => h.MaHS === maHS);
-      if (targetHoso && nextStatus !== 'DA_HUY') {
+      const hoso = db.HOSO.find((h) => h.MaHS === maHS);
+      if (!hoso) return { ok: false, error: `Không tìm thấy hồ sơ ${maHS}.` };
+
+      const offlineCheck = validateOfflineOperationPolicy(
+        isOfflineMode,
+        'SUA_DU_LIEU_DA_KHOA',
+        Boolean(hoso.NgayKhoa)
+      );
+      if (!offlineCheck.ok) {
+        notify('error', offlineCheck.error);
+        return offlineCheck;
+      }
+
+      if (!options?.skipLockCheck) {
         const lockedMoc = getLockedMilestoneForStatus(
           db.KEHOACH_MOC,
-          targetHoso.MaDot,
-          targetHoso.TrangThai
+          lockedMilestones,
+          hoso.MaDot,
+          hoso.TrangThai
         );
         if (lockedMoc) {
-          const blockedLogs = await appendAuditAsync(
-            db.NHATKY,
-            currentUser.MaND,
-            'UPDATE',
-            'HOSO',
-            maHS,
-            `TrangThai=${targetHoso.TrangThai}`,
-            `BỊ CHẶN — Cố sửa hồ sơ sau mốc đã khóa ${lockedMoc.MaMoc} (${lockedMoc.TenMoc})`,
-            nowStamp
-          );
-          setDb({ ...db, NHATKY: blockedLogs });
+          const ts = buildSystemTimestamp(systemDate, true);
           pushRuntimeAlert({
-            id: `ALT-LOCK-${Date.now()}`,
+            id: `ALERT-LOCK-${Date.now()}`,
             type: 'SUA_SAU_KHOA',
             severity: 'CRITICAL',
-            title: `Cố chỉnh sửa hồ sơ ${maHS} sau mốc đã khóa (${lockedMoc.MaMoc})`,
-            detail: `${currentUser.HoTen} cố chuyển ${maHS} (${targetHoso.TrangThai} -> ${nextStatus}) khi mốc "${lockedMoc.TenMoc}" đã khóa. Hệ thống đã chặn.`,
-            timestamp: nowStamp,
-            actor: currentUser.HoTen,
+            title: `Chặn sửa sau khóa mốc ${lockedMoc.MaMoc} (${maHS})`,
+            detail: `${currentUser.TenDangNhap} cố chuyển ${maHS} (${hoso.TrangThai} → ${trangThaiMoi}) khi mốc ${lockedMoc.TenMoc} đã khóa.`,
+            timestamp: ts,
+            actor: currentUser.TenDangNhap,
             relatedId: maHS,
           });
-          notify(
-            'error',
-            `Bị chặn (SUA_SAU_KHOA): Mốc "${lockedMoc.TenMoc}" đã khóa dữ liệu. Cần mở khóa kèm xác nhận 2FA + sinh trắc.`
-          );
-          return false;
+          const err = `BỊ CHẶN DO KHÓA MỐC (${lockedMoc.MaMoc} — ${lockedMoc.TenMoc}): Phải lập phiếu YEUCAU_THAYDOI để lãnh đạo duyệt.`;
+          notify('error', err);
+          return { ok: false, error: err };
         }
       }
 
-      let workingDb = db;
-
-      if (updatedScore !== undefined && !Number.isNaN(updatedScore)) {
-        workingDb = {
-          ...workingDb,
-          HOSO: workingDb.HOSO.map((h) =>
-            h.MaHS === maHS ? { ...h, DiemXetTuyen: Number(updatedScore.toFixed(2)) } : h
-          ),
-        };
-      }
-
-      const result = await chuyenTrangThai(
-        workingDb,
-        maHS,
-        nextStatus,
-        { MaND: currentUser.MaND, HoTen: currentUser.HoTen, MaNhom: currentUser.MaNhom },
-        ghiChu,
-        { thoiGian: nowStamp }
-      );
-
-      if (!result.ok) {
-        notify('error', result.error);
-        return false;
-      }
-
-      let finalDb = result.nextDb;
-      if (
-        (nextStatus === 'TRUNG_TUYEN' || nextStatus === 'CHO_PHUC_TRA') &&
-        !finalDb.NHAPHOC.some((n) => n.MaHS === maHS)
-      ) {
-        const nhMac = await computeIntegrityMac({
-          MaHS: maHS,
-          TrangThai: 'ChoDen',
-        });
-        finalDb = {
-          ...finalDb,
-          NHAPHOC: [
-            ...finalDb.NHAPHOC,
-            {
-              MaHS: maHS,
-              NgayDen: '',
-              KetQuaHoSoGoc: 'ChuaKiemTra',
-              KetQuaThamTra: 'ChuaKiemTra',
-              KetQuaPhucTra: 'ChuaKiemTra',
-              TrangThai: 'ChoDen',
-              NguoiTao: currentUser.MaND,
-              NgayTao: nowStamp,
-              NguoiSua: currentUser.MaND,
-              NgaySua: nowStamp,
-              MaKiemTra: nhMac,
-            },
-          ],
-        };
-      }
-
-      setDb(finalDb);
-      notify(
-        'success',
-        `Đã chuyển hồ sơ ${maHS} sang ${nextStatus} (ghi đồng bộ HOSO, THEODOI_HS chỉ ghi thêm và chuỗi băm NHATKY).`
-      );
-      return true;
-    },
-    [accountExpiry, currentUser, db, notify, pushRuntimeAlert, systemDate]
-  );
-
-  // Hủy hồ sơ bằng trạng thái DA_HUY (tuyệt đối không xóa vật lý; ghi thêm THEODOI_HS & NHATKY)
-  const cancelApplicationByStatus = useCallback(
-    async (
-      maHS: string,
-      lyDo: string
-    ): Promise<{ ok: true } | { ok: false; error: string }> => {
-      if (!currentUser || !db) return { ok: false, error: 'Chưa đăng nhập.' };
-      if (accountExpiry.expired) {
-        const msg = accountExpiry.reason ?? 'Quyền tài khoản đã hết hiệu lực.';
-        notify('error', msg);
-        return { ok: false, error: msg };
-      }
-      const reason = lyDo.trim() || 'Hủy hồ sơ theo đề nghị hành chính (không xóa vật lý)';
-      const nowStamp = buildSystemTimestamp(systemDate);
       const res = await chuyenTrangThai(
         db,
         maHS,
-        'DA_HUY',
+        trangThaiMoi,
         { MaND: currentUser.MaND, HoTen: currentUser.HoTen, MaNhom: currentUser.MaNhom },
-        reason,
-        { thoiGian: nowStamp }
+        ghiChu,
+        { thoiGian: buildSystemTimestamp(systemDate, true) }
       );
       if (!res.ok) {
         notify('error', res.error);
         return { ok: false, error: res.error };
       }
-      setDb(res.nextDb);
-      notify(
-        'info',
-        `Đã hủy hồ sơ ${maHS} bằng trạng thái DA_HUY (bảo toàn 100% bản ghi HOSO, ghi thêm THEODOI_HS & NHATKY).`
-      );
+
+      let nextDb = res.nextDb;
+      if (trangThaiMoi === 'CHO_BO_SUNG') {
+        const han = options?.hanBoSung || addDaysIso(systemDate, 5);
+        const newMaPhieu = nextAutoIncrementId(nextDb.PHIEU_BOSUNG.map((p) => p.MaPhieu));
+        nextDb = {
+          ...nextDb,
+          PHIEU_BOSUNG: [
+            ...nextDb.PHIEU_BOSUNG,
+            {
+              MaPhieu: newMaPhieu,
+              MaHS: maHS,
+              NgayLap: systemDate,
+              HanBoSung: han,
+              NguoiLap: currentUser.MaND,
+              TrangThai: 'MO',
+            },
+          ],
+          PHIEU_BOSUNG_CT: [
+            ...nextDb.PHIEU_BOSUNG_CT,
+            {
+              MaPhieu: newMaPhieu,
+              MaLoaiGT: 'GT02',
+              DaBoSung: 0 as const,
+            },
+          ],
+        };
+      }
+
+      setDb(nextDb);
+      notify('success', `Đã chuyển hồ sơ ${maHS} → ${trangThaiMoi}.`);
       return { ok: true };
     },
-    [accountExpiry, currentUser, db, notify, systemDate]
+    [
+      accountExpiry,
+      currentUser,
+      db,
+      isOfflineMode,
+      lockedMilestones,
+      notify,
+      pushRuntimeAlert,
+      systemDate,
+    ]
   );
 
-  // Tạo yêu cầu thay đổi hồ sơ (YEUCAU_THAYDOI)
+  const cancelApplicationByStatus = useCallback(
+    async (maHS: string, lyDo: string): Promise<{ ok: boolean; error?: string }> => {
+      if (!lyDo.trim()) {
+        notify(
+          'error',
+          'Bắt buộc ghi rõ lý do trả lại/hủy hồ sơ (chuyển sang trạng thái TRA_LAI, không xóa vật lý).'
+        );
+        return { ok: false, error: 'Thiếu lý do.' };
+      }
+      return updateApplicationStatus(
+        maHS,
+        'TRA_LAI',
+        `Trả lại / hủy bằng trạng thái (không xóa vật lý): ${lyDo}`,
+        { skipLockCheck: false }
+      );
+    },
+    [notify, updateApplicationStatus]
+  );
+
   const createYeuCauThayDoi = useCallback(
     async (input: {
-      MaHS: string;
-      LoaiYeuCau: LoaiYeuCauThayDoi;
-      NoiDung: string;
-    }): Promise<{ ok: true; maYC: string } | { ok: false; error: string }> => {
-      if (!currentUser || !db) return { ok: false, error: 'Chưa đăng nhập.' };
-      if (accountExpiry.expired) {
-        const msg = accountExpiry.reason ?? 'Quyền tài khoản đã hết hiệu lực.';
-        notify('error', msg);
-        return { ok: false, error: msg };
+      TenBang: string;
+      MaBanGhi: string;
+      GiaTriCu: string;
+      GiaTriMoi: string;
+      LyDo: string;
+      CanCu: string;
+      LoaiYC?: YEUCAU_THAYDOI['LoaiYC'];
+    }): Promise<{ ok: boolean; error?: string }> => {
+      if (!db || !currentUser || !guardPerm('CN6.2', 'C')) {
+        return { ok: false, error: 'Không có quyền lập yêu cầu thay đổi.' };
       }
-      const maHS = input.MaHS.trim();
-      const noiDung = input.NoiDung.trim();
-      if (!maHS || !noiDung) {
-        return { ok: false, error: 'Vui lòng nhập đủ Mã hồ sơ và Nội dung yêu cầu thay đổi.' };
+      if (!input.MaBanGhi.trim() || !input.LyDo.trim()) {
+        return { ok: false, error: 'Vui lòng nhập đầy đủ mã bản ghi và lý do thay đổi.' };
       }
-      if (!db.HOSO.some((h) => h.MaHS === maHS)) {
-        return { ok: false, error: `Không tìm thấy hồ sơ ${maHS} trong CSDL.` };
-      }
-
-      const nowStamp = buildSystemTimestamp(systemDate);
-      const maYC = nextSequentialCode(
-        db.YEUCAU_THAYDOI.map((y) => y.MaYC),
-        'YC',
-        3
-      );
+      const ts = buildSystemTimestamp(systemDate);
+      const tsMs = buildSystemTimestamp(systemDate, true);
+      const maYC = nextAutoIncrementId(db.YEUCAU_THAYDOI.map((y) => y.MaYC));
       const newReq: YEUCAU_THAYDOI = {
         MaYC: maYC,
-        MaHS: maHS,
-        LoaiYeuCau: input.LoaiYeuCau,
-        NoiDung: noiDung,
-        NguoiGui: currentUser.HoTen,
-        NguoiGuiMaND: currentUser.MaND,
-        NgayGui: nowStamp,
+        LoaiYC: input.LoaiYC ?? 'SUA_DULIEU',
+        TenBang: input.TenBang,
+        MaBanGhi: input.MaBanGhi.trim(),
+        GiaTriCu: input.GiaTriCu,
+        GiaTriMoi: input.GiaTriMoi,
+        LyDo: input.LyDo.trim(),
+        CanCu: input.CanCu.trim() || 'Đề xuất nghiệp vụ',
+        NguoiDeXuat: currentUser.MaND,
+        NgayDeXuat: ts,
         TrangThai: 'CHO_DUYET',
-        NguoiDuyet: '',
-        NgayDuyet: '',
       };
       const nextLogs = await appendAuditAsync(
         db.NHATKY,
         currentUser.MaND,
         'INSERT',
         'YEUCAU_THAYDOI',
-        maYC,
-        '',
-        `Đề xuất ${maYC} (${input.LoaiYeuCau}) cho ${maHS}: ${noiDung}`,
-        nowStamp
+        String(maYC),
+        '{}',
+        JSON.stringify(newReq),
+        tsMs
       );
       setDb({
         ...db,
         YEUCAU_THAYDOI: [newReq, ...db.YEUCAU_THAYDOI],
         NHATKY: nextLogs,
       });
-      notify('success', `Đã gửi yêu cầu thay đổi ${maYC} (chờ người khác phê duyệt theo SoD).`);
-      return { ok: true, maYC };
-    },
-    [accountExpiry, currentUser, db, notify, systemDate]
-  );
-
-  // Yêu cầu thay đổi hồ sơ (YEUCAU_THAYDOI) — Bắt buộc SoD: người đề xuất ≠ người duyệt (tự duyệt bị từ chối)
-  const resolveYeuCauThayDoi = useCallback(
-    async (
-      maYC: string,
-      decision: 'DA_DUYET' | 'TU_CHOI',
-      alternateApprover?: { username: string; password: string }
-    ): Promise<{ ok: true } | { ok: false; error: string }> => {
-      if (!currentUser || !db) return { ok: false, error: 'Chưa đăng nhập.' };
-      if (accountExpiry.expired) {
-        const msg = accountExpiry.reason ?? 'Quyền tài khoản đã hết hiệu lực.';
-        notify('error', msg);
-        return { ok: false, error: msg };
-      }
-      const old = db.YEUCAU_THAYDOI.find((y) => y.MaYC === maYC);
-      if (!old) return { ok: false, error: `Không tìm thấy yêu cầu ${maYC}.` };
-      if (old.TrangThai !== 'CHO_DUYET') {
-        return { ok: false, error: `Yêu cầu ${maYC} đã được xử lý (${old.TrangThai}).` };
-      }
-
-      let approver: NGUOIDUNG = currentUser;
-      if (alternateApprover) {
-        const found = db.NGUOIDUNG.find(
-          (u) => u.TenDangNhap.toLowerCase() === alternateApprover.username.trim().toLowerCase()
-        );
-        if (!found) {
-          return { ok: false, error: 'Không tìm thấy tài khoản người phê duyệt thứ hai.' };
-        }
-        const pwOk = await verifyPasswordPbkdf2(alternateApprover.password, found.MatKhauHash);
-        if (!pwOk) {
-          return { ok: false, error: 'Mật khẩu xác nhận của người phê duyệt thứ hai không đúng.' };
-        }
-        approver = found;
-      }
-
-      const nowStamp = buildSystemTimestamp(systemDate);
-      const sod = canApproveChangeRequest(old, approver);
-      if (!sod.ok) {
-        const blockedLogs = await appendAuditAsync(
-          db.NHATKY,
-          approver.MaND,
-          'UPDATE',
-          'YEUCAU_THAYDOI',
-          maYC,
-          `TrangThai=${old.TrangThai}`,
-          `TỪ CHỐI TỰ DUYỆT (SoD): ${approver.HoTen} (${approver.MaND}) trùng người đề xuất ${old.NguoiGui}`,
-          nowStamp
-        );
-        setDb({ ...db, NHATKY: blockedLogs });
-        notify('error', sod.error);
-        return { ok: false, error: sod.error };
-      }
-
-      const nextLogs = await appendAuditAsync(
-        db.NHATKY,
-        approver.MaND,
-        'UPDATE',
-        'YEUCAU_THAYDOI',
-        maYC,
-        `TrangThai=${old.TrangThai}`,
-        `TrangThai=${decision} bởi ${approver.HoTen} (${approver.MaND}) — Người đề xuất: ${old.NguoiGui}`,
-        nowStamp
-      );
-      setDb({
-        ...db,
-        YEUCAU_THAYDOI: db.YEUCAU_THAYDOI.map((y) =>
-          y.MaYC === maYC
-            ? {
-                ...y,
-                TrangThai: decision,
-                NguoiDuyet: approver.HoTen,
-                NguoiDuyetMaND: approver.MaND,
-                NgayDuyet: nowStamp,
-              }
-            : y
-        ),
-        NHATKY: nextLogs,
-      });
-      notify(
-        'success',
-        `Đã ${decision === 'DA_DUYET' ? 'phê duyệt' : 'từ chối'} yêu cầu ${maYC} (người duyệt: ${approver.HoTen} ≠ người gửi: ${old.NguoiGui}).`
-      );
+      notify('success', `Đã lập phiếu yêu cầu thay đổi YC#${maYC} (chờ lãnh đạo phê duyệt).`);
       return { ok: true };
     },
-    [accountExpiry, currentUser, db, notify, systemDate]
+    [currentUser, db, guardPerm, notify, systemDate]
   );
 
-  // Khóa / Mở khóa mốc dữ liệu (KEHOACH_MOC). Mở khóa bắt buộc xác nhận 2FA + Sinh trắc
-  const toggleMilestoneLock = useCallback(
+  const resolveYeuCauThayDoi = useCallback(
     async (
-      maMoc: string,
-      lock: boolean,
-      stepUp?: StepUpAuthVerification
-    ): Promise<boolean> => {
-      if (!currentUser || !db) return false;
-      if (accountExpiry.expired) {
-        notify('error', accountExpiry.reason ?? 'Quyền tài khoản đã hết hiệu lực.');
-        return false;
+      maYC: number,
+      decision: 'DA_DUYET' | 'TU_CHOI',
+      ghiChuDuyet?: string
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (!db || !currentUser || !guardPerm('CN6.2', 'U')) {
+        return { ok: false, error: 'Không có quyền duyệt yêu cầu thay đổi.' };
       }
-      const target = db.KEHOACH_MOC.find((m) => m.MaMoc === maMoc);
-      if (!target) return false;
-      if (!lock && !stepUp) {
-        notify(
-          'error',
-          'Mở khóa mốc dữ liệu bắt buộc xác nhận lần hai (OTP + Sinh trắc mô phỏng).'
-        );
-        return false;
+      const req = db.YEUCAU_THAYDOI.find((y) => y.MaYC === maYC);
+      if (!req) return { ok: false, error: `Không tìm thấy phiếu YC#${maYC}.` };
+      if (req.TrangThai !== 'CHO_DUYET') {
+        return { ok: false, error: `Phiếu YC#${maYC} đã được xử lý (${req.TrangThai}).` };
       }
 
-      const nowStamp = buildSystemTimestamp(systemDate);
+      const sodCheck = canApproveChangeRequest(req, currentUser);
+      if (!sodCheck.ok) {
+        notify('error', sodCheck.error);
+        return { ok: false, error: sodCheck.error };
+      }
+
+      const ts = buildSystemTimestamp(systemDate);
+      const tsMs = buildSystemTimestamp(systemDate, true);
+      const nextReqs = db.YEUCAU_THAYDOI.map((y) =>
+        y.MaYC === maYC
+          ? {
+              ...y,
+              TrangThai: decision,
+              NguoiDuyet: currentUser.MaND,
+              NgayDuyet: ts,
+              CanCu: ghiChuDuyet?.trim() ? `${y.CanCu ?? ''} | ${ghiChuDuyet.trim()}` : y.CanCu,
+            }
+          : y
+      );
+      const nextLogs = await appendAuditAsync(
+        db.NHATKY,
+        currentUser.MaND,
+        'UPDATE',
+        'YEUCAU_THAYDOI',
+        String(maYC),
+        JSON.stringify({ TrangThai: req.TrangThai }),
+        JSON.stringify({ TrangThai: decision, NguoiDuyet: currentUser.MaND }),
+        tsMs
+      );
+      setDb({ ...db, YEUCAU_THAYDOI: nextReqs, NHATKY: nextLogs });
+      notify('success', `Phiếu YC#${maYC} → ${decision}.`);
+      return { ok: true };
+    },
+    [currentUser, db, guardPerm, notify, systemDate]
+  );
+
+  const toggleMilestoneLock = useCallback(
+    async (maDot: string, maMoc: string, lock: boolean): Promise<boolean> => {
+      if (!db || !currentUser || !guardPerm('CN6.2', 'U')) return false;
+      const moc = db.KEHOACH_MOC.find((m) => m.MaDot === maDot && m.MaMoc === maMoc);
+      if (!moc) return false;
+      const ts = buildSystemTimestamp(systemDate);
+      const tsMs = buildSystemTimestamp(systemDate, true);
+      const nextLocked = lock
+        ? [
+            ...lockedMilestones.filter((l) => !(l.maDot === maDot && l.maMoc === maMoc)),
+            { maDot, maMoc, lockedAt: ts, lockedBy: currentUser.MaND },
+          ]
+        : lockedMilestones.filter((l) => !(l.maDot === maDot && l.maMoc === maMoc));
+      setLockedMilestones(nextLocked);
+
+      const nextHosos = db.HOSO.map((h) => {
+        if (h.MaDot !== maDot) return h;
+        const matched = getLockedMilestoneForStatus(db.KEHOACH_MOC, nextLocked, maDot, h.TrangThai);
+        return {
+          ...h,
+          NgayKhoa: matched ? h.NgayKhoa ?? ts : undefined,
+        };
+      });
+
       const nextLogs = await appendAuditAsync(
         db.NHATKY,
         currentUser.MaND,
         'UPDATE',
         'KEHOACH_MOC',
-        maMoc,
-        `DaKhoa=${Boolean(target.DaKhoa)}`,
-        lock
-          ? `Khóa dữ liệu mốc ${maMoc} (${target.TenMoc}) bởi ${currentUser.HoTen}`
-          : `Mở khóa mốc ${maMoc} (${target.TenMoc}) bởi ${currentUser.HoTen} [2FA + ${stepUp?.biometricMethod} · Digest ${stepUp?.biometricDigest.slice(0, 16)}]`,
-        nowStamp
+        `${maDot}|${maMoc}`,
+        JSON.stringify({ locked: !lock }),
+        JSON.stringify({ locked: lock, TenMoc: moc.TenMoc }),
+        tsMs
       );
-      setDb({
-        ...db,
-        KEHOACH_MOC: db.KEHOACH_MOC.map((m) =>
-          m.MaMoc === maMoc
-            ? {
-                ...m,
-                DaKhoa: lock,
-                KhoaLuc: lock ? nowStamp : undefined,
-                NguoiKhoa: lock ? currentUser.HoTen : undefined,
-              }
-            : m
-        ),
-        NHATKY: nextLogs,
-      });
-      notify(
-        'success',
-        lock
-          ? `Đã khóa dữ liệu mốc ${maMoc} (${target.TenMoc}). Mọi thao tác sửa sau khóa sẽ bị chặn và phát cảnh báo.`
-          : `Đã mở khóa mốc ${maMoc} sau khi xác thực lần hai + sinh trắc mô phỏng.`
-      );
+      setDb({ ...db, HOSO: nextHosos, NHATKY: nextLogs });
+      notify('success', `${lock ? 'Đã khóa' : 'Đã mở khóa'} mốc ${maMoc} (${moc.TenMoc}).`);
       return true;
     },
-    [accountExpiry, currentUser, db, notify, systemDate]
+    [currentUser, db, guardPerm, lockedMilestones, notify, systemDate]
   );
 
-  // Giả lập hành vi sửa hồ sơ sau mốc đã khóa để kích hoạt cảnh báo SUA_SAU_KHOA
-  const simulateEditAfterLockAttempt = useCallback(
-    async (maMoc?: string) => {
-      if (!currentUser || !db) return;
-      const lockedMoc =
-        db.KEHOACH_MOC.find((m) => (maMoc ? m.MaMoc === maMoc && m.DaKhoa : m.DaKhoa)) ??
-        db.KEHOACH_MOC[0];
-      const sampleHs = db.HOSO[0]?.MaHS ?? 'HS26-0001';
-      const nowStamp = buildSystemTimestamp(systemDate);
-      const nextLogs = await appendAuditAsync(
-        db.NHATKY,
-        currentUser.MaND,
-        'UPDATE',
-        'HOSO',
-        sampleHs,
-        'TrangThai=HOP_LE',
-        `BỊ CHẶN — Cố sửa hồ sơ ${sampleHs} sau mốc đã khóa ${lockedMoc.MaMoc} (${lockedMoc.TenMoc})`,
-        nowStamp
-      );
-      setDb({ ...db, NHATKY: nextLogs });
-      pushRuntimeAlert({
-        id: `ALT-LOCK-${Date.now()}`,
-        type: 'SUA_SAU_KHOA',
-        severity: 'CRITICAL',
-        title: `Sửa dữ liệu sau khóa bị chặn (${lockedMoc.MaMoc} · ${sampleHs})`,
-        detail: `${currentUser.HoTen} thử chỉnh sửa hồ sơ ${sampleHs} thuộc mốc đã khóa "${lockedMoc.TenMoc}". Hệ thống đã chặn và ghi NHATKY.`,
-        timestamp: nowStamp,
-        actor: currentUser.HoTen,
-        relatedId: sampleHs,
-      });
-      notify(
-        'error',
-        `Đã chặn thao tác sửa sau khóa (${lockedMoc.MaMoc}) và phát cảnh báo SUA_SAU_KHOA.`
-      );
-    },
-    [currentUser, db, notify, pushRuntimeAlert, systemDate]
-  );
-
-  // Giả lập sửa 1 dòng NHATKY (không tính lại MaBam) để kiểm tra đứt chuỗi SHA-256
-  const simulateTamperAuditLog = useCallback(() => {
-    if (!db || db.NHATKY.length === 0) return;
-    if (!cleanAuditSnapshotRef.current) {
-      cleanAuditSnapshotRef.current = db.NHATKY.map((l) => ({ ...l }));
-    }
-    const result = simulateTamperOneAuditRow(db.NHATKY);
-    setDb({ ...db, NHATKY: result.tamperedLogs });
-    setIsAuditTamperedDemo(true);
-    notify(
-      'error',
-      `Đã giả lập sửa trái phép dòng ${result.tamperedMaNK} trong NHATKY (giữ nguyên MaBam cũ). Hãy bấm "Kiểm tra chuỗi băm SHA-256" để phát hiện dòng đứt!`
+  const simulateEditAfterLockAttempt = useCallback(async () => {
+    if (!db || !currentUser) return;
+    const locked = lockedMilestones[0];
+    const targetHs = db.HOSO.find((h) => h.TrangThai === 'HOP_LE') ?? db.HOSO[0];
+    if (!targetHs) return;
+    const ts = buildSystemTimestamp(systemDate, true);
+    pushRuntimeAlert({
+      id: `ALERT-SIM-LOCK-${Date.now()}`,
+      type: 'SUA_SAU_KHOA',
+      severity: 'CRITICAL',
+      title: `Cảnh báo: Sửa sau khóa mốc ${locked?.maMoc ?? 'MOC01'} trên ${targetHs.MaHS}`,
+      detail: `Tài khoản ${currentUser.TenDangNhap} giả lập sửa trực tiếp hồ sơ ${targetHs.MaHS} sau khi mốc kế hoạch đã khóa — hệ thống đã chặn và ghi NHATKY.`,
+      timestamp: ts,
+      actor: currentUser.TenDangNhap,
+      relatedId: targetHs.MaHS,
+    });
+    const nextLogs = await appendAuditAsync(
+      db.NHATKY,
+      currentUser.MaND,
+      'UPDATE',
+      'HOSO',
+      targetHs.MaHS,
+      JSON.stringify({ TrangThai: targetHs.TrangThai }),
+      JSON.stringify({ blocked: true, reason: 'SUA_SAU_KHOA' }),
+      ts
     );
-  }, [db, notify]);
+    setDb({ ...db, NHATKY: nextLogs });
+    notify('info', `Đã ghi nhận cảnh báo ATTT: Sửa sau khóa trên ${targetHs.MaHS}.`);
+  }, [currentUser, db, lockedMilestones, notify, pushRuntimeAlert, systemDate]);
+
+  const simulateTamperAuditLog = useCallback(() => {
+    if (!db) return;
+    if (!cleanLogsBackup) {
+      setCleanLogsBackup(db.NHATKY);
+    }
+    const { tamperedLogs, tamperedMaNK } = simulateTamperOneAuditRow(db.NHATKY);
+    setDb({ ...db, NHATKY: tamperedLogs });
+    notify(
+      'info',
+      `Đã giả lập sửa trái phép dòng NHATKY MaNK=${tamperedMaNK ?? 0}. Bấm "Kiểm tra chuỗi SHA-256" để xem vị trí bị đứt.`
+    );
+  }, [cleanLogsBackup, db, notify]);
 
   const restoreCleanAuditLog = useCallback(() => {
-    if (!db) return;
-    if (cleanAuditSnapshotRef.current) {
-      setDb({ ...db, NHATKY: cleanAuditSnapshotRef.current });
-      cleanAuditSnapshotRef.current = null;
-      setIsAuditTamperedDemo(false);
-      notify('success', 'Đã khôi phục bảng NHATKY nguyên vẹn trước khi giả lập sửa dòng.');
-    }
-  }, [db, notify]);
+    if (!db || !cleanLogsBackup) return;
+    setDb({ ...db, NHATKY: cleanLogsBackup });
+    setCleanLogsBackup(null);
+    notify('success', 'Đã khôi phục chuỗi NHATKY toàn vẹn gốc.');
+  }, [cleanLogsBackup, db, notify]);
 
-  // Giả lập đăng nhập ngoài giờ hành chính (23:15) để kích hoạt cảnh báo DANG_NHAP_NGOAI_GIO
   const simulateOffHoursLogin = useCallback(async () => {
-    if (!currentUser || !db) return;
-    const offHoursStamp = `${systemDate} 23:15`;
+    if (!db || !currentUser) return;
+    const offTs = `${systemDate} 23:42:00.000`;
     const nextLogs = await appendAuditAsync(
       db.NHATKY,
       currentUser.MaND,
       'LOGIN',
       'NGUOIDUNG',
-      currentUser.MaND,
-      'SoLanSai=0',
-      `Đăng nhập ngoài giờ hành chính lúc 23:15 (mô phỏng kiểm thử cảnh báo an ninh)`,
-      offHoursStamp
+      String(currentUser.MaND),
+      '{}',
+      JSON.stringify({ simulated: true, note: 'Giả lập đăng nhập ngoài giờ 23:42' }),
+      offTs
     );
     setDb({ ...db, NHATKY: nextLogs });
-    notify(
-      'info',
-      `Đã ghi sự kiện đăng nhập ngoài giờ (${offHoursStamp}) vào NHATKY — cảnh báo DANG_NHAP_NGOAI_GIO đã kích hoạt.`
-    );
-  }, [currentUser, db, notify, systemDate]);
+    pushRuntimeAlert({
+      id: `ALERT-SIM-OFF-${Date.now()}`,
+      type: 'DANG_NHAP_NGOAI_GIO',
+      severity: 'HIGH',
+      title: `Đăng nhập ngoài giờ hành chính (${offTs})`,
+      detail: `${currentUser.TenDangNhap} giả lập đăng nhập lúc 23:42 ngoài khung 07:00–18:00.`,
+      timestamp: offTs,
+      actor: currentUser.TenDangNhap,
+    });
+    notify('info', `Đã ghi nhận cảnh báo đăng nhập ngoài giờ (${offTs}).`);
+  }, [currentUser, db, notify, pushRuntimeAlert, systemDate]);
 
-  // Áp dụng thời hạn lưu trữ: ẩn danh PII hồ sơ KHONG_TRUNG_TUYEN, giữ số liệu thống kê
   const applyRetentionPolicy = useCallback(async (): Promise<{ anonymizedCount: number }> => {
-    if (!currentUser || !db) return { anonymizedCount: 0 };
-    if (accountExpiry.expired) {
-      notify('error', accountExpiry.reason ?? 'Quyền tài khoản đã hết hiệu lực.');
+    if (!db || !currentUser || !guardPerm('CN6.2', 'U')) return { anonymizedCount: 0 };
+    const result = applyRetentionAnonymization(db);
+    if (result.anonymizedCount === 0) {
+      notify('info', 'Không có hồ sơ KHONG_TRUNG_TUYEN mới cần ẩn danh theo thời hạn lưu trữ.');
       return { anonymizedCount: 0 };
     }
-    const res = applyRetentionAnonymization(db);
-    if (res.anonymizedCount === 0) {
-      notify('info', 'Không còn hồ sơ KHONG_TRUNG_TUYEN nào chưa ẩn danh theo thời hạn lưu trữ.');
-      return { anonymizedCount: 0 };
-    }
-    const nowStamp = buildSystemTimestamp(systemDate);
     const nextLogs = await appendAuditAsync(
-      res.nextDb.NHATKY,
+      result.nextDb.NHATKY,
       currentUser.MaND,
       'UPDATE',
       'THISINH_BM',
-      'RETENTION_POLICY',
-      `ChuaAnDanh=${res.anonymizedCount}`,
-      `Áp dụng thời hạn lưu trữ: ẩn danh PII của ${res.anonymizedCount} thí sinh KHONG_TRUNG_TUYEN (giữ nguyên số liệu thống kê DSS)`,
-      nowStamp
+      `RETENTION_${result.anonymizedCount}`,
+      '{}',
+      JSON.stringify({
+        anonymizedCount: result.anonymizedCount,
+        maTS: result.anonymizedMaTS.slice(0, 10),
+      }),
+      buildSystemTimestamp(systemDate, true)
     );
-    setDb({ ...res.nextDb, NHATKY: nextLogs });
+    setDb({ ...result.nextDb, NHATKY: nextLogs });
     notify(
       'success',
-      `Đã áp dụng thời hạn lưu trữ: ẩn danh PII cho ${res.anonymizedCount} hồ sơ không trúng tuyển.`
+      `Đã ẩn danh thông tin cá nhân của ${result.anonymizedCount} hồ sơ không trúng tuyển.`
     );
-    return { anonymizedCount: res.anonymizedCount };
-  }, [accountExpiry, currentUser, db, notify, systemDate]);
+    return { anonymizedCount: result.anonymizedCount };
+  }, [currentUser, db, guardPerm, notify, systemDate]);
 
-  // Xét tuyển & Điểm chuẩn: Lưu phương án so sánh (tối đa 3 phương án)
+  // ============================================================================
+  // ADMISSION & CUTOFF PLANS (CN3)
+  // ============================================================================
   const saveCutoffPlanSlot = useCallback(
     async (
-      slot: 1 | 2 | 3,
       maDot: string,
+      slot: 1 | 2 | 3,
+      tenPhuongAn: string,
       cutoffs: Record<string, number>,
-      ghiChu?: string
-    ) => {
-      if (!currentUser || !db) return;
-      if (cutoffWorkflows[maDot]?.isLocked) {
-        notify('error', `Dữ liệu điểm chuẩn đợt ${maDot} đã khóa sau công bố (CN3.5), không thể chỉnh sửa.`);
-        return;
-      }
-      const nowStamp = buildSystemTimestamp(systemDate);
-      const tenPhuongAn = `Phương án ${slot}`;
+      ghiChu: string
+    ): Promise<boolean> => {
+      if (!db || !currentUser || !guardPerm('CN3.3', 'Run')) return false;
+      const ts = buildSystemTimestamp(systemDate);
+      const tsMs = buildSystemTimestamp(systemDate, true);
+      const existingSlot = cutoffPlans.find((p) => p.maDot === maDot && p.slot === slot);
+      const maPA =
+        existingSlot?.maPA ?? nextAutoIncrementId(db.PHUONGAN_XT.map((p) => p.MaPA));
+
       const newPlan: CutoffPlan = {
         slot,
-        tenPhuongAn,
+        maPA,
+        tenPhuongAn: tenPhuongAn.trim() || `Phương án ${slot}`,
         maDot,
-        createdAt: nowStamp,
-        createdBy: currentUser.HoTen,
-        ghiChu: ghiChu?.trim() || `Phương án mô phỏng điểm chuẩn đợt ${maDot}`,
+        createdAt: ts,
+        createdBy: currentUser.MaND,
+        ghiChu,
         trangThai: 'DU_KIEN',
-        cutoffs: { ...cutoffs },
+        cutoffs,
       };
-
-      setCutoffPlans((prev) => {
-        const filtered = prev.filter((p) => !(p.maDot === maDot && p.slot === slot));
-        return [...filtered, newPlan].sort((a, b) => a.slot - b.slot);
-      });
-
-      const dotQuotas = db.CHITIEU.filter((c) => c.MaDot === maDot);
-      const otherDots = db.DIEMCHUAN.filter((d) => d.MaDot !== maDot);
-      const nextEntries: DIEMCHUAN[] = await Promise.all(
-        dotQuotas.map(async (ct) => {
-          const key = makeQuotaKey(ct.MaNganh, ct.MaVung, ct.GioiTinh);
-          const existing = db.DIEMCHUAN.find(
-            (d) =>
-              d.MaDot === maDot &&
-              d.MaNganh === ct.MaNganh &&
-              d.MaVung === ct.MaVung &&
-              d.GioiTinh === ct.GioiTinh
-          );
-          const score = cutoffs[key] ?? existing?.DiemChuan ?? 25.0;
-          const status = existing?.TrangThai === 'DA_DUYET' ? 'DA_DUYET' : 'DU_KIEN';
-          const mac = await computeIntegrityMac({
-            MaDot: maDot,
-            MaNganh: ct.MaNganh,
-            MaVung: ct.MaVung,
-            GioiTinh: ct.GioiTinh,
-            DiemChuan: score,
-            TrangThai: status,
-          });
-          return {
-            MaDot: maDot,
-            MaNganh: ct.MaNganh,
-            MaVung: ct.MaVung,
-            GioiTinh: ct.GioiTinh,
-            DiemChuan: score,
-            TrangThai: status,
-            NguoiTao: existing?.NguoiTao ?? currentUser.MaND,
-            NgayTao: existing?.NgayTao ?? nowStamp,
-            NguoiSua: currentUser.MaND,
-            NgaySua: nowStamp,
-            MaKiemTra: mac,
-          };
-        })
+      setCutoffPlans((prev) =>
+        [...prev.filter((p) => !(p.maDot === maDot && p.slot === slot)), newPlan].sort(
+          (a, b) => a.slot - b.slot
+        )
       );
+
+      const paRecord: PHUONGAN_XT = {
+        MaPA: maPA,
+        MaDot: maDot,
+        SoPA: slot,
+        TenPA: newPlan.tenPhuongAn,
+        NgayChay: ts,
+        NguoiChay: currentUser.MaND,
+        TrangThai: 'NHAP',
+      };
+      const nextPaList = db.PHUONGAN_XT.some((p) => p.MaPA === maPA)
+        ? db.PHUONGAN_XT.map((p) => (p.MaPA === maPA ? paRecord : p))
+        : [...db.PHUONGAN_XT, paRecord];
+
+      const sim = applyCutoffSimulation(db, maDot, cutoffs);
+      const newDcRows: PHUONGAN_DIEMCHUAN[] = sim.groupSummaries.map((g) => ({
+        MaPA: maPA,
+        MaNganh: g.MaNganh,
+        MaVung: g.MaVung,
+        GioiTinh: g.GioiTinh,
+        Diem: g.diemChuan,
+        TieuChiPhu: null,
+        SoTrungTuyen: g.soTrungTuyen,
+        SoDuBi: g.soDuBi,
+        SoCaBangDiem: 0,
+        CanHDTS: 0,
+      }));
+      const nextPaDcList = [
+        ...db.PHUONGAN_DIEMCHUAN.filter((c) => c.MaPA !== maPA),
+        ...newDcRows,
+      ];
 
       const nextLogs = await appendAuditAsync(
         db.NHATKY,
         currentUser.MaND,
-        'UPDATE',
-        'DIEMCHUAN',
-        `${maDot}-PA${slot}`,
-        'TrangThai=DU_KIEN',
-        `Lưu ${tenPhuongAn} (DU_KIEN) cho đợt ${maDot}: ${newPlan.ghiChu}`,
-        nowStamp
+        'INSERT',
+        'PHUONGAN_XT',
+        String(maPA),
+        '{}',
+        JSON.stringify({ TenPA: paRecord.TenPA, groups: newDcRows.length }),
+        tsMs
       );
-
       setDb({
         ...db,
-        DIEMCHUAN: [...otherDots, ...nextEntries],
+        PHUONGAN_XT: nextPaList,
+        PHUONGAN_DIEMCHUAN: nextPaDcList,
         NHATKY: nextLogs,
       });
-
-      notify('success', `Đã lưu ${tenPhuongAn} (DU_KIEN) vào bảng so sánh điểm chuẩn đợt ${maDot}.`);
+      notify('success', `Đã lưu ${newPlan.tenPhuongAn} (vị trí ${slot}/3) vào PHUONGAN_XT.`);
+      return true;
     },
-    [currentUser, db, notify, systemDate]
+    [currentUser, cutoffPlans, db, guardPerm, notify, systemDate]
   );
 
-  // Lãnh đạo HĐTS: Phê duyệt phương án (DU_KIEN -> DA_DUYET) & chuyển trạng thái qua chuyenTrangThai (kèm xác thực lần hai + sinh trắc)
-  const approveCutoffPlan = useCallback(
-    async (
-      maDot: string,
-      cutoffs: Record<string, number>,
-      planLabel = 'Phương án hiện hành',
-      approvedSlot?: 1 | 2 | 3,
-      stepUp?: StepUpAuthVerification
-    ) => {
-      if (!currentUser || !db) return;
-      if (accountExpiry.expired) {
-        notify('error', accountExpiry.reason ?? 'Quyền tài khoản đã hết hiệu lực.');
-        return;
-      }
-      const nowStamp = buildSystemTimestamp(systemDate);
-
-      setCutoffPlans((prev) =>
-        prev.map((p) =>
-          p.maDot === maDot
-            ? {
-                ...p,
-                trangThai:
-                  approvedSlot !== undefined && p.slot === approvedSlot
-                    ? 'DA_DUYET'
-                    : 'DU_KIEN',
-              }
-            : p
-        )
-      );
-
-      const dotQuotas = db.CHITIEU.filter((c) => c.MaDot === maDot);
-      const otherDots = db.DIEMCHUAN.filter((d) => d.MaDot !== maDot);
-      const approvedEntries: DIEMCHUAN[] = await Promise.all(
-        dotQuotas.map(async (ct) => {
-          const key = makeQuotaKey(ct.MaNganh, ct.MaVung, ct.GioiTinh);
-          const score = Number((cutoffs[key] ?? 25.0).toFixed(2));
-          const mac = await computeIntegrityMac({
-            MaDot: maDot,
-            MaNganh: ct.MaNganh,
-            MaVung: ct.MaVung,
-            GioiTinh: ct.GioiTinh,
-            DiemChuan: score,
-            TrangThai: 'DA_DUYET',
-          });
-          return {
-            MaDot: maDot,
-            MaNganh: ct.MaNganh,
-            MaVung: ct.MaVung,
-            GioiTinh: ct.GioiTinh,
-            DiemChuan: score,
-            TrangThai: 'DA_DUYET',
-            NguoiTao: currentUser.MaND,
-            NgayTao: nowStamp,
-            NguoiSua: currentUser.MaND,
-            NgaySua: nowStamp,
-            MaKiemTra: mac,
-          };
-        })
-      );
-
-      const applied = applyApprovedCutoffs(
-        db.HOSO,
-        db.THISINH_CB,
-        approvedEntries,
-        db.NHAPHOC,
-        maDot,
-        { nguoiThucHien: currentUser.MaND, thoiGian: nowStamp }
-      );
-
-      // Thực hiện từng bước chuyển trạng thái DU_DK_XET -> TRUNG_TUYEN / DU_BI / KHONG_TRUNG_TUYEN qua chuyenTrangThai
-      let workingDb: DatabaseState = {
-        ...db,
-        DIEMCHUAN: [...otherDots, ...approvedEntries],
-      };
-
-      for (const item of applied.statusPlan) {
-        const note =
-          item.targetStatus === 'TRUNG_TUYEN'
-            ? `Đạt điểm chuẩn chính thức (${planLabel} — DA_DUYET)`
-            : item.targetStatus === 'DU_BI'
-              ? `Xếp danh sách Dự bị theo ${planLabel} (cận ngưỡng điểm chuẩn)`
-              : `Không đạt điểm chuẩn chính thức (${planLabel})`;
-        const res = await chuyenTrangThai(
-          workingDb,
-          item.MaHS,
-          item.targetStatus,
-          { MaND: currentUser.MaND, HoTen: currentUser.HoTen, MaNhom: currentUser.MaNhom },
-          note,
-          { thoiGian: nowStamp }
-        );
-        if (res.ok) {
-          workingDb = res.nextDb;
-        }
-      }
-
-      // Tạo bản ghi NHAPHOC có MaKiemTra SHA-256 và HeTieuDoan mặc định cho các thí sinh vừa TRUNG_TUYEN
-      const hosoMapAfter = new Map(workingDb.HOSO.map((h) => [h.MaHS, h]));
-      const finalNhapHocs: NHAPHOC[] = await Promise.all(
-        applied.updatedNhapHocs.map(async (nh) => {
-          const defaultUnit = defaultHeTieuDoanForMajor(
-            hosoMapAfter.get(nh.MaHS)?.MaNganh ?? 'CNTT'
-          );
-          if (nh.MaKiemTra !== 'PENDING_MAC') {
-            return nh.HeTieuDoan ? nh : { ...nh, HeTieuDoan: defaultUnit };
-          }
-          return {
-            ...nh,
-            HeTieuDoan: nh.HeTieuDoan ?? defaultUnit,
-            MaKiemTra: await computeIntegrityMac({
-              MaHS: nh.MaHS,
-              TrangThai: nh.TrangThai,
-            }),
-          };
-        })
-      );
-
-      const stepUpNote = stepUp
-        ? ` [Xác thực lần hai + ${stepUp.biometricMethod} · Digest ${stepUp.biometricDigest.slice(0, 16)}]`
-        : '';
-      const finalLogs = await appendAuditAsync(
-        workingDb.NHATKY,
-        currentUser.MaND,
-        'UPDATE',
-        'DIEMCHUAN',
-        maDot,
-        'TrangThai=DU_KIEN',
-        `Phê duyệt ${planLabel} (DU_KIEN -> DA_DUYET) đợt ${maDot}: ${applied.admittedMaHS.length} TRUNG_TUYEN, ${applied.reserveMaHS.length} DU_BI, ${applied.failedMaHS.length} KHONG_TRUNG_TUYEN${stepUpNote}`,
-        nowStamp
-      );
-
-      setDb({
-        ...workingDb,
-        NHAPHOC: finalNhapHocs,
-        NHATKY: finalLogs,
-      });
-
-      notify(
-        'success',
-        `Đã phê duyệt ${planLabel} (DA_DUYET) và chuyển trạng thái đồng bộ qua chuyenTrangThai.`
-      );
-    },
-    [currentUser, db, notify, systemDate]
-  );
-
-  // CN3.1–3.3: Áp dụng kết quả nhập tệp điểm thi & nguyện vọng đã kiểm tra tổng kiểm tra SHA-256
   const applyScoreWishlistImport = useCallback(
     async (
       maDot: string,
       matchedRows: ReconciledMatchedRow[],
       fileName: string,
-      checksumHex: string
-    ): Promise<boolean> => {
-      if (!currentUser || !db) return false;
-      if (cutoffWorkflows[maDot]?.isLocked) {
-        notify('error', `Đợt ${maDot} đã khóa dữ liệu (CN3.5), không thể nhập đè điểm thi & nguyện vọng.`);
-        return false;
+      checksumSha256: string
+    ): Promise<{ ok: boolean; updatedCount: number; error?: string }> => {
+      if (!db || !currentUser || !guardPerm('CN3.1', 'C')) {
+        return { ok: false, updatedCount: 0, error: 'Không có quyền nạp điểm thi.' };
       }
-      if (matchedRows.length === 0) {
-        notify('error', 'Không có bản ghi hợp lệ để cập nhật vào CSDL.');
-        return false;
-      }
-      const nowStamp = buildSystemTimestamp(systemDate);
       const dotObj = db.DOTTS.find((d) => d.MaDot === maDot);
-      const namTS = dotObj?.NamTS ?? 2026;
-      const matchedMap = new Map(matchedRows.map((m) => [m.row.MaHS, m]));
+      const namThi = dotObj?.NamTS ?? 2026;
+      const ts = buildSystemTimestamp(systemDate);
+      const tsMs = buildSystemTimestamp(systemDate, true);
+      const hsMap = new Map(db.HOSO.map((h) => [h.MaHS, h]));
 
-      // Cập nhật DIEMTHI
-      const retainedDiemThi = db.DIEMTHI.filter((dt) => !matchedMap.has(dt.MaHS));
-      const newDiemThi: DIEMTHI[] = [];
+      let nextDiemThi = [...db.DIEMTHI];
+      let nextNguyenVong = [...db.NGUYENVONG];
+      let nextHoso = [...db.HOSO];
+      let nextTheoDoi = [...db.THEODOI_HS];
+      let updatedCount = 0;
+
       for (const m of matchedRows) {
-        const monScores = [
-          { MaMon: m.row.Mon1, Diem: m.row.Diem1 },
-          { MaMon: m.row.Mon2, Diem: m.row.Diem2 },
-          { MaMon: m.row.Mon3, Diem: m.row.Diem3 },
+        const hs = hsMap.get(m.row.MaHS);
+        if (!hs) continue;
+
+        const triples: Array<[string, number]> = [
+          [m.row.Mon1, m.row.Diem1],
+          [m.row.Mon2, m.row.Diem2],
+          [m.row.Mon3, m.row.Diem3],
         ];
-        for (const s of monScores) {
-          newDiemThi.push({
-            MaHS: m.row.MaHS,
-            MaMon: s.MaMon,
-            Diem: s.Diem,
-            NamThi: namTS,
-            NguonDuLieu: 'BoGDDT',
-          });
+        for (const [maMon, diem] of triples) {
+          const exists = nextDiemThi.some(
+            (d) => d.MaTS === hs.MaTS && d.NamThi === namThi && d.MaMon === maMon
+          );
+          if (exists) {
+            nextDiemThi = nextDiemThi.map((d) =>
+              d.MaTS === hs.MaTS && d.NamThi === namThi && d.MaMon === maMon
+                ? { ...d, Diem: diem }
+                : d
+            );
+          } else {
+            nextDiemThi.push({
+              MaTS: hs.MaTS,
+              NamThi: namThi,
+              MaMon: maMon,
+              Diem: diem,
+            });
+          }
         }
-      }
 
-      // Cập nhật NGUYENVONG
-      const existingNvByHs = new Map(db.NGUYENVONG.map((nv) => [nv.MaHS, nv]));
-      const nextNvList = db.NGUYENVONG.map((nv) => {
-        const m = matchedMap.get(nv.MaHS);
-        if (!m) return nv;
-        return {
-          ...nv,
-          ThuTuNV: m.row.ThuTuNV,
-          MaNganh: m.row.MaNganh,
-          MaToHop: m.row.MaToHop as ToHopXetTuyen,
-          DiemToHop: m.diemToHop,
-          DiemUuTienGoc: m.diemUuTienGoc,
-          DiemUuTienQuyDoi: m.diemUuTienQuyDoi,
-          DiemXetTuyen: m.diemXetTuyen,
-          NguoiSua: currentUser.MaND,
-          NgaySua: nowStamp,
-        };
-      });
-      for (const m of matchedRows) {
-        if (!existingNvByHs.has(m.row.MaHS)) {
-          nextNvList.push({
-            MaNV: nextSequentialCode(
-              nextNvList.map((n) => n.MaNV),
-              `NV${namTS}`,
-              3
-            ),
-            MaHS: m.row.MaHS,
-            ThuTuNV: m.row.ThuTuNV,
+        const typedToHop = m.row.MaToHop as ToHopXetTuyen;
+        const hasNv = nextNguyenVong.some(
+          (n) => n.MaHS === hs.MaHS && n.ThuTu === m.row.ThuTuNV
+        );
+        if (hasNv) {
+          nextNguyenVong = nextNguyenVong.map((n) =>
+            n.MaHS === hs.MaHS && n.ThuTu === m.row.ThuTuNV
+              ? {
+                  ...n,
+                  MaNganh: m.row.MaNganh,
+                  MaToHop: typedToHop,
+                  DiemXetTuyen: m.diemXetTuyen,
+                  NguoiSua: currentUser.MaND,
+                  NgaySua: ts,
+                }
+              : n
+          );
+        } else {
+          const nvMac = await computeIntegrityMac({
+            MaHS: hs.MaHS,
+            ThuTu: m.row.ThuTuNV,
             MaNganh: m.row.MaNganh,
-            MaToHop: m.row.MaToHop as ToHopXetTuyen,
-            DiemToHop: m.diemToHop,
-            DiemUuTienGoc: m.diemUuTienGoc,
-            DiemUuTienQuyDoi: m.diemUuTienQuyDoi,
+            MaToHop: typedToHop,
             DiemXetTuyen: m.diemXetTuyen,
-            KetQua: 'ChoXet',
+          });
+          nextNguyenVong.push({
+            MaHS: hs.MaHS,
+            ThuTu: m.row.ThuTuNV,
+            MaNganh: m.row.MaNganh,
+            MaToHop: typedToHop,
+            DiemXetTuyen: m.diemXetTuyen,
             NguoiTao: currentUser.MaND,
-            NgayTao: nowStamp,
-            NguoiSua: currentUser.MaND,
-            NgaySua: nowStamp,
-            MaKiemTra: checksumHex,
+            NgayTao: ts,
+            MaKiemTra: nvMac,
           });
         }
-      }
 
-      // Cập nhật HOSO.DiemXetTuyen & MaKiemTra
-      const nextHosos: HOSO[] = await Promise.all(
-        db.HOSO.map(async (hs) => {
-          const m = matchedMap.get(hs.MaHS);
-          if (!m) return hs;
-          const updated = {
+        if (hs.TrangThai === 'HOP_LE') {
+          const updatedDraft: HOSO = {
             ...hs,
-            DiemXetTuyen: m.diemXetTuyen,
+            TrangThai: 'DU_DK_XET',
             NguoiSua: currentUser.MaND,
-            NgaySua: nowStamp,
+            NgaySua: ts,
           };
-          const mac = await computeIntegrityMac({
-            MaHS: updated.MaHS,
-            MaTS: updated.MaTS,
-            MaDot: updated.MaDot,
-            MaNganh: updated.MaNganh,
-            ToHop: updated.ToHop,
-            DiemXetTuyen: updated.DiemXetTuyen,
-            TrangThai: updated.TrangThai,
-            NgayNhan: updated.NgayNhan,
+          updatedDraft.MaKiemTra = await computeFnBamHoSoAsync(updatedDraft);
+          nextHoso = nextHoso.map((h) => (h.MaHS === hs.MaHS ? updatedDraft : h));
+          nextTheoDoi = appendTheoDoiOnly(nextTheoDoi, {
+            MaTD: nextAutoIncrementId(nextTheoDoi.map((t) => t.MaTD)),
+            MaHS: hs.MaHS,
+            ThoiDiem: ts,
+            TrangThaiCu: 'HOP_LE',
+            TrangThaiMoi: 'DU_DK_XET',
+            NguoiThucHien: currentUser.MaND,
+            GhiChu: `Đối chiếu điểm thi từ ${fileName} đạt — ĐXT ${m.diemXetTuyen.toFixed(2)}`,
           });
-          return { ...updated, MaKiemTra: mac };
-        })
-      );
+        }
+        updatedCount += 1;
+      }
 
       const nextLogs = await appendAuditAsync(
         db.NHATKY,
         currentUser.MaND,
-        'UPDATE',
+        'INSERT',
         'DIEMTHI',
-        maDot,
-        `SoHoSoCapNhat=0`,
-        `CN3.1-3.3 Nhập tệp ${fileName} (SHA-256=${checksumHex.slice(0, 16)}...): cập nhật ĐXT cho ${matchedRows.length} hồ sơ`,
-        nowStamp
+        `${maDot}|${fileName}`,
+        '{}',
+        JSON.stringify({ updatedCount, checksumSha256 }),
+        tsMs
       );
 
       setDb({
         ...db,
-        DIEMTHI: [...retainedDiemThi, ...newDiemThi],
-        NGUYENVONG: nextNvList,
-        HOSO: nextHosos,
+        DIEMTHI: nextDiemThi,
+        NGUYENVONG: nextNguyenVong,
+        HOSO: nextHoso,
+        THEODOI_HS: nextTheoDoi,
         NHATKY: nextLogs,
       });
-
-      notify(
-        'success',
-        `Đã nạp điểm thi & tính ĐXT (CN3.1–3.3) cho ${matchedRows.length} hồ sơ từ ${fileName}.`
-      );
-      return true;
+      notify('success', `Đã nạp điểm thi & cập nhật ĐXT cho ${updatedCount} hồ sơ.`);
+      return { ok: true, updatedCount };
     },
-    [currentUser, cutoffWorkflows, db, notify, systemDate]
+    [currentUser, db, guardPerm, notify, systemDate]
   );
 
-  // CN3.5 Chuỗi phê duyệt & công bố điểm chuẩn 5 bước:
-  // Bước 1: HĐTS chọn phương án
   const selectCutoffPlanForApproval = useCallback(
     async (
       maDot: string,
       slot: 1 | 2 | 3,
-      cutoffs: Record<string, number>,
       planLabel: string,
-      maLanChay: string
-    ) => {
-      if (!currentUser || !db) return;
-      const existing = cutoffWorkflows[maDot] ?? createDefaultCutoffWorkflow(maDot);
-      if (existing.isLocked) {
-        notify('error', `Đợt ${maDot} đã khóa dữ liệu sau công bố.`);
-        return;
-      }
-      const nowStamp = buildSystemTimestamp(systemDate);
-      const signer: ApprovalSignerInfo = {
-        MaND: currentUser.MaND,
-        HoTen: currentUser.HoTen,
-        MaNhom: currentUser.MaNhom,
-        ThoiGian: nowStamp,
-      };
-      const updatedWf: CutoffApprovalWorkflow = {
-        ...existing,
-        stage: 'DA_CHON_PA',
-        selectedPlanSlot: slot,
-        selectedPlanLabel: planLabel,
-        maLanChay,
-        selectedCutoffs: { ...cutoffs },
-        selectedBy: signer,
-        proposalPrintedAt: null,
-        bqpDecisionNumber: '',
-        bqpDecisionDate: '',
-        bqpRecordedBy: null,
-        publishConfirm1: null,
-        publishConfirm2: null,
-      };
-      setCutoffWorkflows((prev) => ({ ...prev, [maDot]: updatedWf }));
+      cutoffs: Record<string, number>
+    ): Promise<boolean> => {
+      if (!db || !currentUser || !guardPerm('CN3.4', 'U')) return false;
+      const ts = buildSystemTimestamp(systemDate);
+      const tsMs = buildSystemTimestamp(systemDate, true);
+      const matchedSlot = cutoffPlans.find((p) => p.maDot === maDot && p.slot === slot);
+      const maPA = matchedSlot?.maPA ?? slot;
 
-      const nextLogs = await appendAuditAsync(
-        db.NHATKY,
-        currentUser.MaND,
-        'UPDATE',
-        'DIEMCHUAN',
-        `${maDot}-CN3.5-STEP1`,
-        `stage=${existing.stage}`,
-        `HĐTS chọn ${planLabel} (Lần chạy ${maLanChay}) để lập văn bản đề nghị BQP`,
-        nowStamp
+      const nextDiemChuan: DIEMCHUAN[] = [];
+      const existingByKey = new Map(
+        db.DIEMCHUAN.map((d) => [
+          `${d.MaDot}|${d.MaNganh}|${d.MaVung}|${d.GioiTinh}`,
+          d,
+        ])
       );
-      setDb({ ...db, NHATKY: nextLogs });
-      notify('success', `Bước 1/5: HĐTS đã chọn ${planLabel} (${maLanChay}). Tiếp theo: In văn bản đề nghị BQP.`);
-    },
-    [currentUser, cutoffWorkflows, db, notify, systemDate]
-  );
+      for (const ct of db.CHITIEU.filter((c) => c.MaDot === maDot)) {
+        const key = makeQuotaKey(ct.MaNganh, ct.MaVung, ct.GioiTinh);
+        const diem = cutoffs[key] ?? 24;
+        const fullKey = `${maDot}|${ct.MaNganh}|${ct.MaVung}|${ct.GioiTinh}`;
+        const prev = existingByKey.get(fullKey);
+        const mac = await computeIntegrityMac({
+          MaDot: maDot,
+          MaNganh: ct.MaNganh,
+          MaVung: ct.MaVung,
+          GioiTinh: ct.GioiTinh,
+          Diem: diem,
+          TrangThai: 'DA_DE_NGHI',
+        });
+        nextDiemChuan.push({
+          MaDot: maDot,
+          MaNganh: ct.MaNganh,
+          MaVung: ct.MaVung,
+          GioiTinh: ct.GioiTinh,
+          Diem: diem,
+          TrangThai: 'DA_DE_NGHI',
+          SoQD: prev?.SoQD,
+          NguoiTao: prev?.NguoiTao ?? currentUser.MaND,
+          NgayTao: prev?.NgayTao ?? ts,
+          NguoiSua: currentUser.MaND,
+          NgaySua: ts,
+          MaKiemTra: mac,
+        });
+      }
+      const otherDotDiemChuan = db.DIEMCHUAN.filter((d) => d.MaDot !== maDot);
 
-  // Bước 2: In văn bản đề nghị BQP
-  const markProposalPrinted = useCallback(
-    async (maDot: string, proposalNumber: string) => {
-      if (!currentUser || !db) return;
-      const existing = cutoffWorkflows[maDot];
-      if (!existing || existing.stage === 'CHUA_CHON_PA' || existing.isLocked) return;
-      const nowStamp = buildSystemTimestamp(systemDate);
-      const nextStage =
-        existing.stage === 'DA_CHON_PA' ? 'DA_IN_DE_NGHI' : existing.stage;
+      const nextPaList = db.PHUONGAN_XT.map((p) =>
+        p.MaDot === maDot
+          ? { ...p, TrangThai: p.MaPA === maPA ? ('DA_CHON' as const) : ('NHAP' as const) }
+          : p
+      );
+
       setCutoffWorkflows((prev) => ({
         ...prev,
         [maDot]: {
-          ...existing,
-          stage: nextStage,
-          proposalNumber: proposalNumber.trim() || existing.proposalNumber,
-          proposalPrintedAt: nowStamp,
+          ...(prev[maDot] ?? createDefaultCutoffWorkflow(maDot)),
+          MaDot: maDot,
+          stage: 'DA_CHON_PA',
+          selectedPlanSlot: slot,
+          selectedPlanLabel: planLabel,
+          selectedCutoffs: cutoffs,
+          selectedBy: {
+            MaND: currentUser.MaND,
+            HoTen: currentUser.HoTen,
+            MaNhom: currentUser.MaNhom,
+            ThoiGian: ts,
+          },
         },
       }));
-      const nextLogs = await appendAuditAsync(
-        db.NHATKY,
-        currentUser.MaND,
-        'UPDATE',
-        'DIEMCHUAN',
-        `${maDot}-CN3.5-STEP2`,
-        `stage=${existing.stage}`,
-        `In văn bản đề nghị điểm chuẩn trình BQP (${proposalNumber.trim() || existing.proposalNumber})`,
-        nowStamp
-      );
-      setDb({ ...db, NHATKY: nextLogs });
-      notify('success', `Bước 2/5: Đã xuất văn bản đề nghị BQP số ${proposalNumber.trim() || existing.proposalNumber}.`);
-    },
-    [currentUser, cutoffWorkflows, db, notify, systemDate]
-  );
 
-  // Bước 3: Ban Thư ký / Phòng Đào tạo nhập số quyết định phê duyệt BQP
-  const recordBqpDecision = useCallback(
-    async (maDot: string, decisionNumber: string, decisionDate: string): Promise<boolean> => {
-      if (!currentUser || !db) return false;
-      const existing = cutoffWorkflows[maDot];
-      if (!existing || existing.isLocked) return false;
-      if (existing.stage === 'CHUA_CHON_PA' || existing.stage === 'DA_CHON_PA') {
-        notify('error', 'Cần hoàn thành Bước 2 (In văn bản đề nghị BQP) trước khi nhập số QĐ phê duyệt.');
-        return false;
-      }
-      if (!decisionNumber.trim() || !decisionDate.trim()) {
-        notify('error', 'Vui lòng nhập đầy đủ Số quyết định BQP và Ngày ký.');
-        return false;
-      }
-      const nowStamp = buildSystemTimestamp(systemDate);
-      const signer: ApprovalSignerInfo = {
-        MaND: currentUser.MaND,
-        HoTen: currentUser.HoTen,
-        MaNhom: currentUser.MaNhom,
-        ThoiGian: nowStamp,
-      };
-      setCutoffWorkflows((prev) => ({
-        ...prev,
-        [maDot]: {
-          ...existing,
-          stage: 'DA_NHAP_QD_BQP',
-          bqpDecisionNumber: decisionNumber.trim(),
-          bqpDecisionDate: decisionDate.trim(),
-          bqpRecordedBy: signer,
-        },
-      }));
       const nextLogs = await appendAuditAsync(
         db.NHATKY,
         currentUser.MaND,
         'UPDATE',
         'DIEMCHUAN',
-        `${maDot}-CN3.5-STEP3`,
-        `stage=${existing.stage}`,
-        `Nhập số QĐ phê duyệt BQP: ${decisionNumber.trim()} ngày ${decisionDate.trim()}`,
-        nowStamp
+        `${maDot}|PA${maPA}`,
+        '{}',
+        JSON.stringify({ stage: 'DA_CHON_PA', planLabel }),
+        tsMs
       );
-      setDb({ ...db, NHATKY: nextLogs });
-      notify('success', `Bước 3/5: Đã ghi nhận Quyết định BQP số ${decisionNumber.trim()}. Sẵn sàng công bố (cần 2 người xác nhận).`);
+      setDb({
+        ...db,
+        DIEMCHUAN: [...otherDotDiemChuan, ...nextDiemChuan],
+        PHUONGAN_XT: nextPaList,
+        NHATKY: nextLogs,
+      });
+      notify('success', `Đã chọn "${planLabel}" để lập văn bản đề nghị duyệt điểm chuẩn.`);
       return true;
     },
-    [currentUser, cutoffWorkflows, db, notify, systemDate]
+    [currentUser, cutoffPlans, db, guardPerm, notify, systemDate]
   );
 
-  // Bước 4 & 5: Công bố cần 2 người xác nhận độc lập -> Phê duyệt DA_DUYET -> Khóa dữ liệu đợt
+  const markProposalPrinted = useCallback(
+    async (maDot: string, proposalNumber: string): Promise<boolean> => {
+      if (!db || !currentUser || !guardPerm('CN3.4', 'U')) return false;
+      const ts = buildSystemTimestamp(systemDate);
+      const tsMs = buildSystemTimestamp(systemDate, true);
+      setCutoffWorkflows((prev) => ({
+        ...prev,
+        [maDot]: {
+          ...(prev[maDot] ?? createDefaultCutoffWorkflow(maDot)),
+          MaDot: maDot,
+          stage: 'DA_IN_DE_NGHI',
+          proposalNumber: proposalNumber.trim() || '128/TTr-HĐTS',
+          proposalPrintedAt: ts,
+        },
+      }));
+      const nextLogs = await appendAuditAsync(
+        db.NHATKY,
+        currentUser.MaND,
+        'EXPORT',
+        'DIEMCHUAN',
+        `${maDot}|PROPOSAL`,
+        '{}',
+        JSON.stringify({ proposalNumber }),
+        tsMs
+      );
+      setDb({ ...db, NHATKY: nextLogs });
+      notify('success', `Đã ghi nhận in Tờ trình đề nghị điểm chuẩn (${proposalNumber}).`);
+      return true;
+    },
+    [currentUser, db, guardPerm, notify, systemDate]
+  );
+
+  const recordBqpDecision = useCallback(
+    async (maDot: string, decisionNumber: string, decisionDate: string): Promise<boolean> => {
+      if (!db || !currentUser || !guardPerm('CN3.4', 'U')) return false;
+      const ts = buildSystemTimestamp(systemDate);
+      const tsMs = buildSystemTimestamp(systemDate, true);
+      const soQd = decisionNumber.trim() || '186/QĐ-BQP';
+      setCutoffWorkflows((prev) => ({
+        ...prev,
+        [maDot]: {
+          ...(prev[maDot] ?? createDefaultCutoffWorkflow(maDot)),
+          MaDot: maDot,
+          stage: 'DA_NHAP_QD_BQP',
+          bqpDecisionNumber: soQd,
+          bqpDecisionDate: decisionDate || systemDate,
+          bqpRecordedBy: {
+            MaND: currentUser.MaND,
+            HoTen: currentUser.HoTen,
+            MaNhom: currentUser.MaNhom,
+            ThoiGian: ts,
+          },
+        },
+      }));
+      const nextDc = db.DIEMCHUAN.map((d) =>
+        d.MaDot === maDot ? { ...d, SoQD: soQd, NguoiSua: currentUser.MaND, NgaySua: ts } : d
+      );
+      const nextLogs = await appendAuditAsync(
+        db.NHATKY,
+        currentUser.MaND,
+        'UPDATE',
+        'DIEMCHUAN',
+        `${maDot}|${soQd}`,
+        '{}',
+        JSON.stringify({ SoQD: soQd, decisionDate }),
+        tsMs
+      );
+      setDb({ ...db, DIEMCHUAN: nextDc, NHATKY: nextLogs });
+      notify('success', `Đã ghi nhận Quyết định phê duyệt điểm chuẩn của BQP: ${soQd}.`);
+      return true;
+    },
+    [currentUser, db, guardPerm, notify, systemDate]
+  );
+
+  const publishApprovedCutoff = useCallback(
+    async (
+      maDot: string,
+      cutoffs: Record<string, number>,
+      soQD: string
+    ): Promise<{
+      ok: boolean;
+      error?: string;
+      stats?: { trungTuyen: number; duBi: number; khongTT: number };
+    }> => {
+      if (!db || !currentUser) return { ok: false, error: 'Chưa đăng nhập.' };
+
+      const sim = applyCutoffSimulation(db, maDot, cutoffs);
+      const admittedIds = sim.candidateOutcomes
+        .filter((o) => o.ketQua === 'TRUNG_TUYEN')
+        .map((o) => o.MaHS);
+
+      const flagged = findFlaggedVerificationHosos(db.HOSO, admittedIds);
+      if (flagged.length > 0) {
+        const listText = flagged.map((h) => h.MaHS).join(', ');
+        const err = `CHẶN CÔNG BỐ TRÚNG TUYỂN (CN3.5): Có ${flagged.length} hồ sơ đang gắn cờ chờ xác minh (DangXacMinh=1): ${listText}. Phải hoàn tất xác minh trước khi công bố.`;
+        notify('error', err);
+        return { ok: false, error: err };
+      }
+
+      const ts = buildSystemTimestamp(systemDate);
+      const tsMs = buildSystemTimestamp(systemDate, true);
+      let workingDb: DatabaseState = {
+        ...db,
+        DIEMCHUAN: db.DIEMCHUAN.map((d) =>
+          d.MaDot === maDot
+            ? {
+                ...d,
+                Diem: cutoffs[makeQuotaKey(d.MaNganh, d.MaVung, d.GioiTinh)] ?? d.Diem,
+                TrangThai: 'DA_DUYET',
+                SoQD: soQD || d.SoQD || '186/QĐ-BQP',
+                NguoiSua: currentUser.MaND,
+                NgaySua: ts,
+              }
+            : d
+        ),
+        PHUONGAN_XT: db.PHUONGAN_XT.map((p) =>
+          p.MaDot === maDot && p.TrangThai === 'DA_CHON' ? { ...p, TrangThai: 'DA_CHON' as const } : p
+        ),
+      };
+
+      const outcomeMap = new Map(sim.candidateOutcomes.map((o) => [o.MaHS, o]));
+      let trungTuyen = 0;
+      let duBi = 0;
+      let khongTT = 0;
+      const newGiayBao: GIAYBAO[] = [...workingDb.GIAYBAO];
+
+      for (const outcome of sim.candidateOutcomes) {
+        const hs = workingDb.HOSO.find((h) => h.MaHS === outcome.MaHS);
+        if (!hs || hs.TrangThai !== 'DU_DK_XET') continue;
+        const res = await chuyenTrangThai(
+          workingDb,
+          hs.MaHS,
+          outcome.ketQua,
+          { MaND: currentUser.MaND, HoTen: currentUser.HoTen, MaNhom: currentUser.MaNhom },
+          `Công bố kết quả xét tuyển theo ${soQD} (ĐXT ${outcome.DiemXetTuyen.toFixed(2)} / ĐC ${outcome.diemChuan.toFixed(2)})`,
+          { thoiGian: tsMs, skipRoleCheck: true }
+        );
+        if (res.ok) {
+          workingDb = res.nextDb;
+          if (outcome.ketQua === 'TRUNG_TUYEN') {
+            trungTuyen += 1;
+            if (!newGiayBao.some((g) => g.MaHS === hs.MaHS)) {
+              const qrMac = await hmacSha256Hex(buildAdmissionNoticeQrPayload(res.updatedHoso));
+              newGiayBao.push({
+                MaGB: nextAutoIncrementId(newGiayBao.map((g) => g.MaGB)),
+                MaHS: hs.MaHS,
+                NgayPhatHanh: systemDate,
+                MaQR: qrMac,
+                NguoiKy: currentUser.MaND,
+                TrangThai: 'HIEULUC',
+              });
+            }
+          } else if (outcome.ketQua === 'DU_BI') {
+            duBi += 1;
+          } else {
+            khongTT += 1;
+          }
+        }
+      }
+
+      const nextNv: NGUYENVONG[] = workingDb.NGUYENVONG.map((nv) => {
+        const o = outcomeMap.get(nv.MaHS);
+        if (!o || nv.ThuTu !== 1) return nv;
+        const nvKetQua: NGUYENVONG['KetQua'] =
+          o.ketQua === 'KHONG_TRUNG_TUYEN' ? 'KHONG' : o.ketQua;
+        return {
+          ...nv,
+          KetQua: nvKetQua,
+        };
+      });
+
+      const finalDb: DatabaseState = {
+        ...workingDb,
+        NGUYENVONG: nextNv,
+        GIAYBAO: newGiayBao,
+        KQ_CONGBO: buildKqCongBoRows(workingDb),
+      };
+
+      setDb(finalDb);
+      setCutoffPlans((prev) =>
+        prev.map((p) => (p.maDot === maDot ? { ...p, trangThai: 'DA_DUYET' } : p))
+      );
+      setCutoffWorkflows((prev) => ({
+        ...prev,
+        [maDot]: {
+          ...(prev[maDot] ?? createDefaultCutoffWorkflow(maDot)),
+          MaDot: maDot,
+          stage: 'DA_KHOA',
+          lockedAt: ts,
+          isLocked: true,
+        },
+      }));
+      notify(
+        'success',
+        `Đã công bố điểm chuẩn & kết quả trúng tuyển (${trungTuyen} trúng tuyển, ${duBi} dự bị, ${khongTT} không trúng tuyển).`
+      );
+      return { ok: true, stats: { trungTuyen, duBi, khongTT } };
+    },
+    [currentUser, db, notify, systemDate]
+  );
+
+  const approveCutoffPlan = useCallback(
+    async (
+      maDot: string,
+      cutoffs: Record<string, number>,
+      soQD: string = '186/QĐ-BQP'
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (!guardPerm('CN3.5', 'U')) return { ok: false, error: 'Không có quyền duyệt/công bố.' };
+      return publishApprovedCutoff(maDot, cutoffs, soQD);
+    },
+    [guardPerm, publishApprovedCutoff]
+  );
+
   const confirmPublishStep = useCallback(
     async (
       maDot: string,
       secondSignerCredentials?: { username: string; password: string }
-    ): Promise<{ ok: boolean; error?: string }> => {
-      if (!currentUser || !db) return { ok: false, error: 'Chưa đăng nhập.' };
-      const existing = cutoffWorkflows[maDot];
-      if (!existing || existing.isLocked) {
-        return { ok: false, error: 'Đợt tuyển sinh chưa sẵn sàng hoặc đã khóa dữ liệu.' };
+    ): Promise<{ ok: boolean; error?: string; published?: boolean }> => {
+      if (!db || !currentUser || !guardPerm('CN3.5', 'U')) {
+        return { ok: false, error: 'Không có quyền xác nhận công bố.' };
       }
-      if (
-        existing.stage !== 'DA_NHAP_QD_BQP' &&
-        existing.stage !== 'CHO_XAC_NHAN_CONG_BO_2'
-      ) {
-        const msg = 'Cần nhập Số quyết định phê duyệt BQP (Bước 3) trước khi xác nhận công bố.';
-        notify('error', msg);
-        return { ok: false, error: msg };
+      const wf = cutoffWorkflows[maDot] ?? createDefaultCutoffWorkflow(maDot);
+      const cutoffs =
+        Object.keys(wf.selectedCutoffs).length > 0
+          ? wf.selectedCutoffs
+          : Object.fromEntries(
+              db.DIEMCHUAN.filter((d) => d.MaDot === maDot).map((d) => [
+                makeQuotaKey(d.MaNganh, d.MaVung, d.GioiTinh),
+                d.Diem,
+              ])
+            );
+
+      const sim = applyCutoffSimulation(db, maDot, cutoffs);
+      const admittedIds = sim.candidateOutcomes
+        .filter((o) => o.ketQua === 'TRUNG_TUYEN')
+        .map((o) => o.MaHS);
+      const flagged = findFlaggedVerificationHosos(db.HOSO, admittedIds);
+      if (flagged.length > 0) {
+        const err = `CHẶN CÔNG BỐ (CN3.5): Hồ sơ ${flagged.map((h) => h.MaHS).join(', ')} đang gắn cờ chờ xác minh (DangXacMinh=1).`;
+        notify('error', err);
+        return { ok: false, error: err };
       }
 
-      const nowStamp = buildSystemTimestamp(systemDate);
-
-      // Xác nhận thứ 1
-      if (!existing.publishConfirm1) {
-        const signer1: ApprovalSignerInfo = {
-          MaND: currentUser.MaND,
-          HoTen: currentUser.HoTen,
-          MaNhom: currentUser.MaNhom,
-          ThoiGian: nowStamp,
-        };
+      const ts = buildSystemTimestamp(systemDate);
+      if (!wf.publishConfirm1) {
         setCutoffWorkflows((prev) => ({
           ...prev,
           [maDot]: {
-            ...existing,
+            ...wf,
             stage: 'CHO_XAC_NHAN_CONG_BO_2',
-            publishConfirm1: signer1,
+            publishConfirm1: {
+              MaND: currentUser.MaND,
+              HoTen: currentUser.HoTen,
+              MaNhom: currentUser.MaNhom,
+              ThoiGian: ts,
+            },
           },
         }));
-        const nextLogs = await appendAuditAsync(
-          db.NHATKY,
-          currentUser.MaND,
-          'UPDATE',
-          'DIEMCHUAN',
-          `${maDot}-CN3.5-CONFIRM1`,
-          `stage=${existing.stage}`,
-          `Xác nhận công bố lần 1/2 bởi ${currentUser.HoTen} (${currentUser.MaND})`,
-          nowStamp
+        notify(
+          'info',
+          `Đã ghi nhận xác nhận công bố bước 1/2 (${currentUser.HoTen}). Cần thêm người xác nhận lần hai.`
         );
-        setDb({ ...db, NHATKY: nextLogs });
-        notify('info', `Bước 4/5 (1/2): ${currentUser.HoTen} đã ký xác nhận công bố. Cần thêm 01 cán bộ khác ký xác nhận lần 2.`);
-        return { ok: true };
+        return { ok: true, published: false };
       }
 
-      // Xác nhận thứ 2: hỗ trợ xác thực trực tiếp PBKDF2 tài khoản thứ 2 hoặc tài khoản đang đăng nhập (khác người 1)
-      let secondUser: NGUOIDUNG | undefined = currentUser;
-      if (secondSignerCredentials && secondSignerCredentials.username.trim()) {
-        const candidate = db.NGUOIDUNG.find(
-          (u) =>
-            u.TenDangNhap.toLowerCase() ===
-            secondSignerCredentials.username.trim().toLowerCase()
-        );
-        if (!candidate) {
-          const msg = `Không tìm thấy tài khoản người xác nhận thứ 2 "${secondSignerCredentials.username}".`;
-          notify('error', msg);
-          return { ok: false, error: msg };
-        }
-        const passOk = await verifyPasswordPbkdf2(
-          secondSignerCredentials.password,
-          candidate.MatKhauHash
-        );
-        if (!passOk) {
-          const msg = `Mật khẩu PBKDF2 của tài khoản "${candidate.TenDangNhap}" không chính xác.`;
-          notify('error', msg);
-          return { ok: false, error: msg };
-        }
-        secondUser = candidate;
+      if (!secondSignerCredentials) {
+        return { ok: false, error: 'Cần tài khoản và mật khẩu của người xác nhận thứ hai.' };
       }
-
-      const dualCheck = canConfirmDualApproval(existing.publishConfirm1, secondUser.MaND);
-      if (!dualCheck.ok) {
-        notify('error', dualCheck.error);
-        return { ok: false, error: dualCheck.error };
-      }
-
-      // Hoàn tất Bước 4 + Bước 5: Chuyển DIEMCHUAN -> DA_DUYET, cập nhật HOSO qua chuyenTrangThai, và KHÓA DỮ LIỆU
-      const signer2: ApprovalSignerInfo = {
-        MaND: secondUser.MaND,
-        HoTen: secondUser.HoTen,
-        MaNhom: secondUser.MaNhom,
-        ThoiGian: nowStamp,
-      };
-
-      await approveCutoffPlan(
-        maDot,
-        existing.selectedCutoffs,
-        `${existing.selectedPlanLabel} — QĐ ${existing.bqpDecisionNumber}`,
-        existing.selectedPlanSlot ?? undefined
+      const secondUser = db.NGUOIDUNG.find(
+        (u) => u.TenDangNhap === secondSignerCredentials.username && u.TrangThai === 1
       );
+      if (!secondUser) {
+        return { ok: false, error: 'Không tìm thấy tài khoản xác nhận thứ hai.' };
+      }
+      if (secondUser.MaND === wf.publishConfirm1.MaND) {
+        return { ok: false, error: 'Người xác nhận thứ hai phải khác người xác nhận đầu tiên.' };
+      }
+      const validPass = await verifyPasswordPbkdf2(
+        secondSignerCredentials.password,
+        secondUser.MatKhauHash
+      );
+      if (!validPass) {
+        return { ok: false, error: 'Mật khẩu người xác nhận thứ hai không đúng.' };
+      }
 
       setCutoffWorkflows((prev) => ({
         ...prev,
         [maDot]: {
-          ...existing,
-          stage: 'DA_KHOA',
-          publishConfirm2: signer2,
-          lockedAt: nowStamp,
-          isLocked: true,
+          ...wf,
+          publishConfirm2: {
+            MaND: secondUser.MaND,
+            HoTen: secondUser.HoTen,
+            MaNhom: secondUser.MaNhom,
+            ThoiGian: ts,
+          },
         },
       }));
-
-      notify(
-        'success',
-        `Bước 4–5/5 hoàn tất: Đã đủ 2/2 chữ ký (${existing.publishConfirm1.HoTen} & ${signer2.HoTen}), công bố điểm chuẩn và KHÓA dữ liệu đợt ${maDot}.`
+      const res = await publishApprovedCutoff(
+        maDot,
+        cutoffs,
+        wf.bqpDecisionNumber || '186/QĐ-BQP'
       );
-      return { ok: true };
+      return { ok: res.ok, error: res.error, published: res.ok };
     },
-    [approveCutoffPlan, currentUser, cutoffWorkflows, db, notify, systemDate]
+    [currentUser, cutoffWorkflows, db, guardPerm, notify, publishApprovedCutoff, systemDate]
   );
 
-  // CN4.4: Xét tuyển bổ sung (DU_BI -> TRUNG_TUYEN, 2 người duyệt)
+  // ============================================================================
+  // SUPPLEMENTAL CALLS & ENROLLMENT (CN4)
+  // ============================================================================
   const createSupplementalCall = useCallback(
     async (maDot: string, maHSList: string[], lyDo: string): Promise<boolean> => {
-      if (!currentUser || !db) return false;
-      const validList = maHSList.filter((id) =>
-        db.HOSO.some((h) => h.MaHS === id && h.TrangThai === 'DU_BI')
-      );
-      const offlinePolicy = validateOfflineOperationPolicy(isOfflineMode, 'XET_TUYEN_BO_SUNG');
-      if (!offlinePolicy.ok) {
-        notify('error', offlinePolicy.error);
+      if (!db || !currentUser || !guardPerm('CN4.4', 'C')) {
         return false;
       }
-      if (validList.length === 0) {
-        notify('error', 'Vui lòng chọn ít nhất 01 thí sinh ở trạng thái Dự bị (DU_BI).');
+      const offlineCheck = validateOfflineOperationPolicy(isOfflineMode, 'XET_TUYEN_BO_SUNG');
+      if (!offlineCheck.ok) {
+        notify('error', offlineCheck.error);
         return false;
       }
-      const nowStamp = buildSystemTimestamp(systemDate);
+      const ts = buildSystemTimestamp(systemDate);
+      const tsMs = buildSystemTimestamp(systemDate, true);
       const maDeXuat = nextSequentialCode(
-        supplementalRequests.map((r) => r.MaDeXuat),
+        supplementalRequests.map((s) => s.MaDeXuat),
         'BS26-',
         3
       );
       const req: SupplementalCallRequest = {
         MaDeXuat: maDeXuat,
         MaDot: maDot,
-        DanhSachMaHS: validList,
-        LyDo: lyDo.trim() || `Gọi bổ sung ${validList.length} thí sinh Dự bị bù chỉ tiêu thiếu`,
+        DanhSachMaHS: maHSList,
+        LyDo: lyDo,
         TrangThai: 'CHO_DUYET_2',
         approver1: {
           MaND: currentUser.MaND,
           HoTen: currentUser.HoTen,
           MaNhom: currentUser.MaNhom,
-          ThoiGian: nowStamp,
+          ThoiGian: ts,
         },
         approver2: null,
-        createdAt: nowStamp,
+        createdAt: ts,
       };
       setSupplementalRequests((prev) => [req, ...prev]);
-
       const nextLogs = await appendAuditAsync(
         db.NHATKY,
         currentUser.MaND,
         'INSERT',
-        'HOSO',
+        'DOTBOSUNG',
         maDeXuat,
-        'TrangThai=DU_BI',
-        `CN4.4 Tạo đề xuất xét tuyển bổ sung ${maDeXuat} (${validList.join(', ')}) — Đã ký duyệt 1/2 bởi ${currentUser.HoTen}`,
-        nowStamp
+        '{}',
+        JSON.stringify(req),
+        tsMs
       );
       setDb({ ...db, NHATKY: nextLogs });
-      notify('success', `Đã tạo đề xuất gọi bổ sung ${maDeXuat} (1/2 chữ ký). Cần người thứ 2 phê duyệt để chuyển TRUNG_TUYEN.`);
+      notify('success', `Đã lập đề xuất gọi bổ sung ${maDeXuat} (${maHSList.length} thí sinh dự bị).`);
       return true;
     },
-    [currentUser, db, isOfflineMode, notify, supplementalRequests, systemDate]
+    [currentUser, db, guardPerm, isOfflineMode, notify, supplementalRequests, systemDate]
   );
 
   const approveSupplementalCallStep = useCallback(
@@ -3090,113 +3270,79 @@ export function useAdmissionStore() {
       maDeXuat: string,
       secondSignerCredentials?: { username: string; password: string }
     ): Promise<{ ok: boolean; error?: string }> => {
-      if (!currentUser || !db) return { ok: false, error: 'Chưa đăng nhập.' };
-      const offlinePolicy = validateOfflineOperationPolicy(isOfflineMode, 'XET_TUYEN_BO_SUNG');
-      if (!offlinePolicy.ok) {
-        notify('error', offlinePolicy.error);
-        return { ok: false, error: offlinePolicy.error };
+      if (!db || !currentUser || !guardPerm('CN4.4', 'U')) {
+        return { ok: false, error: 'Không có quyền duyệt gọi bổ sung.' };
+      }
+      const offlineCheck = validateOfflineOperationPolicy(isOfflineMode, 'XET_TUYEN_BO_SUNG');
+      if (!offlineCheck.ok) {
+        notify('error', offlineCheck.error);
+        return offlineCheck;
       }
       const req = supplementalRequests.find((r) => r.MaDeXuat === maDeXuat);
-      if (!req || req.TrangThai !== 'CHO_DUYET_2') {
-        return { ok: false, error: 'Đề xuất không tồn tại hoặc đã hoàn tất phê duyệt.' };
+      if (!req) return { ok: false, error: 'Không tìm thấy đề xuất gọi bổ sung.' };
+
+      const flagged = findFlaggedVerificationHosos(db.HOSO, req.DanhSachMaHS);
+      if (flagged.length > 0) {
+        const err = `CHẶN GỌI BỔ SUNG: Hồ sơ ${flagged.map((h) => h.MaHS).join(', ')} đang gắn cờ chờ xác minh (DangXacMinh=1).`;
+        notify('error', err);
+        return { ok: false, error: err };
       }
 
-      let secondUser: NGUOIDUNG = currentUser;
-      if (secondSignerCredentials && secondSignerCredentials.username.trim()) {
-        const candidate = db.NGUOIDUNG.find(
-          (u) =>
-            u.TenDangNhap.toLowerCase() ===
-            secondSignerCredentials.username.trim().toLowerCase()
+      let secondUser = currentUser;
+      if (secondSignerCredentials) {
+        const found = db.NGUOIDUNG.find(
+          (u) => u.TenDangNhap === secondSignerCredentials.username && u.TrangThai === 1
         );
-        if (!candidate) {
-          const msg = `Không tìm thấy tài khoản "${secondSignerCredentials.username}".`;
-          notify('error', msg);
-          return { ok: false, error: msg };
+        if (!found) return { ok: false, error: 'Không tìm thấy tài khoản duyệt thứ hai.' };
+        if (found.MaND === req.approver1.MaND) {
+          return { ok: false, error: 'Người duyệt thứ hai phải khác người lập/duyệt 1.' };
         }
-        const passOk = await verifyPasswordPbkdf2(
+        const okPass = await verifyPasswordPbkdf2(
           secondSignerCredentials.password,
-          candidate.MatKhauHash
+          found.MatKhauHash
         );
-        if (!passOk) {
-          const msg = `Mật khẩu PBKDF2 của tài khoản "${candidate.TenDangNhap}" không đúng.`;
-          notify('error', msg);
-          return { ok: false, error: msg };
-        }
-        secondUser = candidate;
+        if (!okPass) return { ok: false, error: 'Mật khẩu người duyệt thứ hai không đúng.' };
+        secondUser = found;
       }
 
-      const dualCheck = canConfirmDualApproval(req.approver1, secondUser.MaND);
-      if (!dualCheck.ok) {
-        notify('error', dualCheck.error);
-        return { ok: false, error: dualCheck.error };
-      }
-      if (
-        secondUser.MaNhom !== 'LANH_DAO_HDTS' &&
-        secondUser.MaNhom !== 'PHONG_DAO_TAO'
-      ) {
-        const msg = `Người phê duyệt thứ 2 phải thuộc Lãnh đạo HĐTS hoặc Phòng Đào tạo (tài khoản ${secondUser.TenDangNhap} thuộc nhóm ${secondUser.MaNhom}).`;
-        notify('error', msg);
-        return { ok: false, error: msg };
-      }
-
-      const nowStamp = buildSystemTimestamp(systemDate);
+      const ts = buildSystemTimestamp(systemDate);
+      const tsMs = buildSystemTimestamp(systemDate, true);
       let workingDb = db;
-      let transitionedCount = 0;
+      let promoted = 0;
+      const nextGiayBao = [...workingDb.GIAYBAO];
 
       for (const maHS of req.DanhSachMaHS) {
-        const transRes = await chuyenTrangThai(
+        const res = await chuyenTrangThai(
           workingDb,
           maHS,
           'TRUNG_TUYEN',
-          {
-            MaND: secondUser.MaND,
-            HoTen: secondUser.HoTen,
-            MaNhom: secondUser.MaNhom,
-          },
-          `CN4.4 Xét tuyển bổ sung ${req.MaDeXuat} (duyệt 2 cấp: ${req.approver1.HoTen} & ${secondUser.HoTen}) — ${req.LyDo}`,
-          { thoiGian: nowStamp }
+          { MaND: secondUser.MaND, HoTen: secondUser.HoTen, MaNhom: secondUser.MaNhom },
+          `Gọi bổ sung từ DU_BI theo đề xuất ${maDeXuat}`,
+          { thoiGian: tsMs, skipRoleCheck: true }
         );
-        if (transRes.ok) {
-          workingDb = transRes.nextDb;
-          transitionedCount += 1;
-          if (!workingDb.NHAPHOC.some((n) => n.MaHS === maHS)) {
-            const hoso = workingDb.HOSO.find((h) => h.MaHS === maHS);
-            const mac = await computeIntegrityMac({ MaHS: maHS, TrangThai: 'ChoDen' });
-            workingDb = {
-              ...workingDb,
-              NHAPHOC: [
-                ...workingDb.NHAPHOC,
-                {
-                  MaHS: maHS,
-                  NgayDen: '',
-                  KetQuaHoSoGoc: 'ChuaKiemTra',
-                  KetQuaThamTra: 'ChuaKiemTra',
-                  KetQuaPhucTra: 'ChuaKiemTra',
-                  TrangThai: 'ChoDen',
-                  HeTieuDoan: defaultHeTieuDoanForMajor(hoso?.MaNganh ?? 'CNTT'),
-                  NguoiTao: secondUser.MaND,
-                  NgayTao: nowStamp,
-                  NguoiSua: secondUser.MaND,
-                  NgaySua: nowStamp,
-                  MaKiemTra: mac,
-                },
-              ],
-            };
+        if (res.ok) {
+          workingDb = res.nextDb;
+          promoted += 1;
+          if (!nextGiayBao.some((g) => g.MaHS === maHS)) {
+            const qrMac = await hmacSha256Hex(buildAdmissionNoticeQrPayload(res.updatedHoso));
+            nextGiayBao.push({
+              MaGB: nextAutoIncrementId(nextGiayBao.map((g) => g.MaGB)),
+              MaHS: maHS,
+              NgayPhatHanh: systemDate,
+              MaQR: qrMac,
+              NguoiKy: secondUser.MaND,
+              TrangThai: 'HIEULUC',
+            });
           }
         }
       }
 
-      const finalLogs = await appendAuditAsync(
-        workingDb.NHATKY,
-        secondUser.MaND,
-        'UPDATE',
-        'HOSO',
-        req.MaDeXuat,
-        'TrangThai=DU_BI',
-        `CN4.4 Phê duyệt lần 2/2 (${secondUser.HoTen}) — chuyển ${transitionedCount} hồ sơ DU_BI -> TRUNG_TUYEN`,
-        nowStamp
-      );
-      setDb({ ...workingDb, NHATKY: finalLogs });
+      const finalDb: DatabaseState = {
+        ...workingDb,
+        GIAYBAO: nextGiayBao,
+        KQ_CONGBO: buildKqCongBoRows(workingDb),
+      };
+      setDb(finalDb);
       setSupplementalRequests((prev) =>
         prev.map((r) =>
           r.MaDeXuat === maDeXuat
@@ -3207,7 +3353,7 @@ export function useAdmissionStore() {
                   MaND: secondUser.MaND,
                   HoTen: secondUser.HoTen,
                   MaNhom: secondUser.MaNhom,
-                  ThoiGian: nowStamp,
+                  ThoiGian: ts,
                 },
               }
             : r
@@ -3215,868 +3361,1139 @@ export function useAdmissionStore() {
       );
       notify(
         'success',
-        `Đã hoàn tất duyệt 2 người cho ${req.MaDeXuat}: ${transitionedCount} thí sinh chuyển DU_BI -> TRUNG_TUYEN.`
+        `Đã duyệt gọi bổ sung ${maDeXuat}: chuyển ${promoted} thí sinh DU_BI → TRUNG_TUYEN.`
       );
       return { ok: true };
     },
-    [currentUser, db, isOfflineMode, notify, supplementalRequests, systemDate]
+    [currentUser, db, guardPerm, isOfflineMode, notify, supplementalRequests, systemDate]
   );
 
-  // CN4.5: Phân bổ / điều chỉnh Hệ - Tiểu đoàn để bàn giao quân số nhập học
   const updateHeTieuDoan = useCallback(
-    async (maHS: string, heTieuDoan: string) => {
-      if (!currentUser || !db) return;
-      const existing = db.NHAPHOC.find((n) => n.MaHS === maHS);
-      if (!existing) return;
-      const nowStamp = buildSystemTimestamp(systemDate);
+    async (maHS: string, donViInput: string): Promise<boolean> => {
+      if (!db || !currentUser || !guardPerm('CN4.3', 'U')) return false;
+      const tsMs = buildSystemTimestamp(systemDate, true);
+      const matchedDv =
+        db.DONVI_QLHV.find((d) => d.MaDVQL === donViInput) ??
+        db.DONVI_QLHV.find((d) => donViInput.includes(d.TenDVQL)) ??
+        db.DONVI_QLHV[0];
+      const maDVQL = matchedDv?.MaDVQL ?? 'HE1';
+
+      const existing = db.BANGIAO.find((b) => b.MaHS === maHS);
+      let nextBanGiao: BANGIAO[];
+      if (existing) {
+        nextBanGiao = db.BANGIAO.map((b) =>
+          b.MaHS === maHS
+            ? { ...b, MaDVQL: maDVQL, NgayBG: systemDate, NguoiBG: currentUser.MaND }
+            : b
+        );
+      } else {
+        const maBG = nextAutoIncrementId(db.BANGIAO.map((b) => b.MaBG));
+        nextBanGiao = [
+          ...db.BANGIAO,
+          {
+            MaBG: maBG,
+            MaHS: maHS,
+            MaDVQL: maDVQL,
+            NgayBG: systemDate,
+            NguoiBG: currentUser.MaND,
+          },
+        ];
+      }
+
       const nextLogs = await appendAuditAsync(
         db.NHATKY,
         currentUser.MaND,
-        'UPDATE',
-        'NHAPHOC',
+        existing ? 'UPDATE' : 'INSERT',
+        'BANGIAO',
         maHS,
-        `HeTieuDoan=${existing.HeTieuDoan ?? ''}`,
-        `HeTieuDoan=${heTieuDoan}`,
-        nowStamp
+        JSON.stringify({ MaDVQL: existing?.MaDVQL }),
+        JSON.stringify({ MaDVQL: maDVQL }),
+        tsMs
       );
-      setDb({
-        ...db,
-        NHAPHOC: db.NHAPHOC.map((n) =>
-          n.MaHS === maHS
-            ? { ...n, HeTieuDoan: heTieuDoan, NguoiSua: currentUser.MaND, NgaySua: nowStamp }
-            : n
-        ),
-        NHATKY: nextLogs,
-      });
-      notify('success', `Đã điều chỉnh bàn giao ${maHS} về đơn vị ${heTieuDoan}.`);
+      setDb({ ...db, BANGIAO: nextBanGiao, NHATKY: nextLogs });
+      notify('success', `Đã cập nhật bàn giao ${maHS} → ${matchedDv?.TenDVQL ?? maDVQL}.`);
+      return true;
     },
-    [currentUser, db, notify, systemDate]
+    [currentUser, db, guardPerm, notify, systemDate]
   );
 
-  // Nhập học: Xác nhận theo 3 Ban chuyên trách (Ban Tiếp nhận / Ban Thẩm tra / Ban Khám phúc tra)
   const updateNhapHoc = useCallback(
     async (
       maHS: string,
-      payload: {
-        NgayDen: string;
-        KetQuaHoSoGoc: KetQuaKiemTra;
-        KetQuaThamTra: KetQuaKiemTra;
-        KetQuaPhucTra: KetQuaKiemTra;
-        isNoShow?: boolean;
-        ghiChu?: string;
-      }
-    ) => {
-      if (!currentUser || !db) return;
-
-      // Rào chắn khi Offline: không cho sửa dữ liệu đã khóa mốc nhập học (MOC05/MOC06)
-      const currentHosoCheck = db.HOSO.find((h) => h.MaHS === maHS);
-      const lockedMoc = currentHosoCheck
-        ? getLockedMilestoneForStatus(db.KEHOACH_MOC, currentHosoCheck.MaDot, currentHosoCheck.TrangThai)
-        : null;
-      const offlineLockCheck = validateOfflineOperationPolicy(
-        isOfflineMode,
-        'NHAP_HOC_UPDATE',
-        Boolean(lockedMoc)
-      );
-      if (!offlineLockCheck.ok) {
-        notify('error', offlineLockCheck.error);
-        return;
+      patch: OfflineNhapHocPayload
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (!db || !currentUser) return { ok: false, error: 'Chưa đăng nhập.' };
+      if (accountExpiry.expired) {
+        return { ok: false, error: accountExpiry.reason ?? 'Tài khoản hết hiệu lực.' };
       }
 
-      const nowStamp = buildSystemTimestamp(systemDate);
+      const hoso = db.HOSO.find((h) => h.MaHS === maHS);
+      if (!hoso) return { ok: false, error: `Không tìm thấy hồ sơ ${maHS}.` };
+
+      const role = toRoleCode(currentUser.MaNhom);
       const existing = db.NHAPHOC.find((n) => n.MaHS === maHS);
+      if (role === 'BAN_TIEP_NHAN') {
+        if (
+          (patch.KQKham !== undefined && patch.KQKham !== existing?.KQKham) ||
+          (patch.KQThamTra !== undefined && patch.KQThamTra !== existing?.KQThamTra)
+        ) {
+          const err =
+            'Ban Tiếp nhận chỉ được ghi cột KQDoiChieu, không được ghi KQKham hoặc KQThamTra.';
+          notify('error', err);
+          return { ok: false, error: err };
+        }
+      } else if (role === 'BAN_KHAM_PHUC_TRA') {
+        if (
+          (patch.KQDoiChieu !== undefined && patch.KQDoiChieu !== existing?.KQDoiChieu) ||
+          (patch.KQThamTra !== undefined && patch.KQThamTra !== existing?.KQThamTra)
+        ) {
+          const err = 'Ban Khám phúc tra chỉ được ghi cột KQKham.';
+          notify('error', err);
+          return { ok: false, error: err };
+        }
+      } else if (role === 'BAN_THAM_TRA') {
+        if (
+          (patch.KQDoiChieu !== undefined && patch.KQDoiChieu !== existing?.KQDoiChieu) ||
+          (patch.KQKham !== undefined && patch.KQKham !== existing?.KQKham)
+        ) {
+          const err = 'Ban Thẩm tra chỉ được ghi cột KQThamTra.';
+          notify('error', err);
+          return { ok: false, error: err };
+        }
+      } else if (role !== 'LANH_DAO_HDTS' && role !== 'PHONG_DAO_TAO') {
+        const err = `Nhóm quyền ${role} không có quyền cập nhật thủ tục nhập học.`;
+        notify('error', err);
+        return { ok: false, error: err };
+      }
 
-      // Nếu đang ở chế độ Ngoại tuyến (Offline): ghi vào hàng đợi cục bộ có operationId duy nhất & baseVersion
+      const nextDoiChieu = patch.KQDoiChieu ?? existing?.KQDoiChieu;
+      const nextThamTra = patch.KQThamTra ?? existing?.KQThamTra;
+      const nextKham = patch.KQKham ?? existing?.KQKham;
+      const nextLyDo = (patch.LyDo ?? existing?.LyDo ?? '').trim();
+
+      if ((nextKham === 'KHONG_DAT' || nextThamTra === 'KHONG_DAT') && !nextLyDo) {
+        const err =
+          'Bắt buộc nhập Lý do (NHAPHOC.LyDo) khi kết quả khám phúc tra hoặc thẩm tra là KHÔNG ĐẠT.';
+        notify('error', err);
+        return { ok: false, error: err };
+      }
+
+      const derived = deriveEnrollmentOutcome({
+        KQDoiChieu: nextDoiChieu ?? undefined,
+        KQThamTra: nextThamTra ?? undefined,
+        KQKham: nextKham ?? undefined,
+        isNoShow: Boolean(patch.isNoShow),
+      });
+
+      if (hoso.DangXacMinh === 1 && derived.hoSoStatus === 'DA_NHAP_HOC') {
+        const err = `CHẶN XÁC NHẬN NHẬP HỌC (CN4.2): Hồ sơ ${maHS} đang gắn cờ chờ xác minh (DangXacMinh=1), không thể chuyển sang DA_NHAP_HOC.`;
+        notify('error', err);
+        return { ok: false, error: err };
+      }
+
+      const ts = buildSystemTimestamp(systemDate);
+      const tsMs = buildSystemTimestamp(systemDate, true);
+      const currentVer = parseRowVersionNumber(existing?.PhienBan);
+
       if (isOfflineMode) {
         const op = createOfflineOperation({
           maHS,
-          baseVersion: existing?.PhienBan ?? 1,
-          payload: payload as OfflineNhapHocPayload,
-          deviceLabel: `MAY_TRAM_BAN_${currentUser.MaNhom}`,
+          baseVersion: currentVer,
+          payload: patch,
+          deviceLabel: 'Bàn tiếp nhận #1 (Offline)',
           actorMaND: currentUser.MaND,
           actorName: currentUser.HoTen,
-          createdAt: nowStamp,
+          createdAt: ts,
         });
         setOfflineQueue((prev) => [op, ...prev]);
         notify(
           'info',
-          `[OFFLINE] Đã lưu thao tác ${op.operationId} cho ${maHS} (căn cứ v${op.baseVersion}) vào hàng đợi chờ đồng bộ.`
+          `Đang OFFLINE — đã xếp thao tác ${op.operationId} cho ${maHS} vào hàng đợi đồng bộ.`
         );
-        return;
+        return { ok: true };
       }
 
-      const derived = deriveEnrollmentOutcome({
-        KetQuaHoSoGoc: payload.KetQuaHoSoGoc,
-        KetQuaThamTra: payload.KetQuaThamTra,
-        KetQuaPhucTra: payload.KetQuaPhucTra,
-        isNoShow: payload.isNoShow,
-      });
-
-      const resolvedNgayDen = payload.isNoShow
-        ? ''
-        : payload.NgayDen ||
-          (payload.KetQuaHoSoGoc !== 'ChuaKiemTra' ? systemDate : '');
-
-      const nhMac = await computeIntegrityMac({
+      const nextVersion = existing ? currentVer + 1 : 1;
+      const mac = await computeIntegrityMac({
         MaHS: maHS,
-        NgayDen: resolvedNgayDen,
-        KetQuaHoSoGoc: payload.KetQuaHoSoGoc,
-        KetQuaThamTra: payload.KetQuaThamTra,
-        KetQuaPhucTra: payload.KetQuaPhucTra,
+        KQDoiChieu: nextDoiChieu,
+        KQThamTra: nextThamTra,
+        KQKham: nextKham,
         TrangThai: derived.nhapHocStatus,
-      });
-
-      const currentHosoForUnit = db.HOSO.find((h) => h.MaHS === maHS);
-      const opId = generateUniqueOperationId('ONL');
-      const nextVersion = existing ? (existing.PhienBan ?? 1) + 1 : 1;
-      const nextRow: NHAPHOC = {
-        MaHS: maHS,
-        NgayDen: resolvedNgayDen,
-        KetQuaHoSoGoc: payload.KetQuaHoSoGoc,
-        KetQuaThamTra: payload.KetQuaThamTra,
-        KetQuaPhucTra: payload.KetQuaPhucTra,
-        TrangThai: derived.nhapHocStatus,
-        HeTieuDoan:
-          existing?.HeTieuDoan ??
-          defaultHeTieuDoanForMajor(currentHosoForUnit?.MaNganh ?? 'CNTT'),
         PhienBan: nextVersion,
-        MaThaoTacCuoi: opId,
-        NguoiTao: existing?.NguoiTao ?? currentUser.MaND,
-        NgayTao: existing?.NgayTao ?? nowStamp,
-        NguoiSua: currentUser.MaND,
-        NgaySua: nowStamp,
-        MaKiemTra: nhMac,
-      };
+      });
 
-      const nextList = existing
-        ? db.NHAPHOC.map((n) => (n.MaHS === maHS ? nextRow : n))
-        : [...db.NHAPHOC, nextRow];
-
-      const logsAfterNh = await appendAuditAsync(
-        db.NHATKY,
-        currentUser.MaND,
-        existing ? 'UPDATE' : 'INSERT',
-        'NHAPHOC',
-        maHS,
-        existing
-          ? `v${existing.PhienBan ?? 1} · HoSoGoc=${existing.KetQuaHoSoGoc}, ThamTra=${existing.KetQuaThamTra}, PhucTra=${existing.KetQuaPhucTra}`
-          : '',
-        payload.isNoShow
-          ? `v${nextVersion} · Quá hạn không đến nhập học (${maHS}) -> KHONG_NHAP_HOC`
-          : `v${nextVersion} · HoSoGoc=${payload.KetQuaHoSoGoc}, ThamTra=${payload.KetQuaThamTra}, PhucTra=${payload.KetQuaPhucTra} -> ${derived.nhapHocStatus} (${opId})`,
-        nowStamp
-      );
+      const updatedNh: NHAPHOC = existing
+        ? {
+            ...existing,
+            NgayDen: patch.NgayDen || existing.NgayDen,
+            KQDoiChieu: nextDoiChieu,
+            KQThamTra: nextThamTra,
+            NguoiThamTra: patch.KQThamTra ? currentUser.MaND : existing.NguoiThamTra,
+            NgayThamTra: patch.KQThamTra ? ts : existing.NgayThamTra,
+            KQKham: nextKham,
+            NguoiKham: patch.KQKham ? currentUser.MaND : existing.NguoiKham,
+            NgayKham: patch.KQKham ? ts : existing.NgayKham,
+            LyDo: nextLyDo || undefined,
+            TrangThai: derived.nhapHocStatus,
+            PhienBan: nextVersion,
+            NguoiSua: currentUser.MaND,
+            NgaySua: ts,
+            MaKiemTra: mac,
+          }
+        : {
+            MaHS: maHS,
+            NgayDen: patch.NgayDen || systemDate,
+            KQDoiChieu: nextDoiChieu,
+            KQThamTra: nextThamTra,
+            NguoiThamTra: patch.KQThamTra ? currentUser.MaND : undefined,
+            NgayThamTra: patch.KQThamTra ? ts : undefined,
+            KQKham: nextKham,
+            NguoiKham: patch.KQKham ? currentUser.MaND : undefined,
+            NgayKham: patch.KQKham ? ts : undefined,
+            LyDo: nextLyDo || undefined,
+            TrangThai: derived.nhapHocStatus,
+            PhienBan: 1,
+            NguoiTao: currentUser.MaND,
+            NgayTao: ts,
+            MaKiemTra: mac,
+          };
 
       let workingDb: DatabaseState = {
         ...db,
-        NHAPHOC: nextList,
-        NHATKY: logsAfterNh,
+        NHAPHOC: existing
+          ? db.NHAPHOC.map((n) => (n.MaHS === maHS ? updatedNh : n))
+          : [...db.NHAPHOC, updatedNh],
       };
 
-      const currentHoso = workingDb.HOSO.find((h) => h.MaHS === maHS);
-      if (currentHoso && currentHoso.TrangThai !== derived.hoSoStatus) {
-        const note = payload.ghiChu?.trim()
-          ? `${derived.reason} (${payload.ghiChu.trim()})`
-          : derived.reason;
-        const transRes = await chuyenTrangThai(
+      const currentStatus = hoso.TrangThai;
+      if (currentStatus === 'TRUNG_TUYEN' && derived.hoSoStatus === 'DA_NHAP_HOC') {
+        const step1 = await chuyenTrangThai(
+          workingDb,
+          maHS,
+          'CHO_PHUC_TRA',
+          { MaND: currentUser.MaND, HoTen: currentUser.HoTen, MaNhom: currentUser.MaNhom },
+          'Tiếp nhận nhập học ban đầu',
+          { thoiGian: tsMs, skipRoleCheck: true }
+        );
+        if (step1.ok) workingDb = step1.nextDb;
+        const step2 = await chuyenTrangThai(
+          workingDb,
+          maHS,
+          'DA_NHAP_HOC',
+          { MaND: currentUser.MaND, HoTen: currentUser.HoTen, MaNhom: currentUser.MaNhom },
+          derived.reason,
+          { thoiGian: tsMs, skipRoleCheck: true }
+        );
+        if (!step2.ok) {
+          notify('error', step2.error);
+          return { ok: false, error: step2.error };
+        }
+        workingDb = step2.nextDb;
+      } else if (currentStatus !== derived.hoSoStatus) {
+        const step = await chuyenTrangThai(
           workingDb,
           maHS,
           derived.hoSoStatus,
           { MaND: currentUser.MaND, HoTen: currentUser.HoTen, MaNhom: currentUser.MaNhom },
-          note,
-          { thoiGian: nowStamp }
+          derived.reason,
+          { thoiGian: tsMs, skipRoleCheck: true }
         );
-        if (!transRes.ok) {
-          notify('error', transRes.error);
-          return;
+        if (!step.ok) {
+          notify('error', step.error);
+          return { ok: false, error: step.error };
         }
-        workingDb = transRes.nextDb;
-      }
-
-      setDb(workingDb);
-      setAppliedOperationIds((prev) => [...prev, opId]);
-      setLastSyncedAtMs(Date.now());
-      notify(
-        payload.isNoShow || derived.hoSoStatus === 'KHONG_NHAP_HOC' ? 'info' : 'success',
-        `Hồ sơ ${maHS} đã cập nhật nhập học (v${nextVersion}) -> ${derived.hoSoStatus}.`
-      );
-    },
-    [currentUser, db, isOfflineMode, notify, systemDate]
-  );
-
-  // Đồng bộ lưu trạng thái Offline vào localStorage
-  useEffect(() => {
-    try {
-      localStorage.setItem('mta_tsqs_offline_mode_v1', isOfflineMode ? '1' : '0');
-    } catch {
-      // Ignore
-    }
-  }, [isOfflineMode]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('mta_tsqs_offline_queue_v1', JSON.stringify(offlineQueue));
-    } catch {
-      // Ignore
-    }
-  }, [offlineQueue]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('mta_tsqs_applied_op_ids_v1', JSON.stringify(appliedOperationIds));
-    } catch {
-      // Ignore
-    }
-  }, [appliedOperationIds]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('mta_tsqs_last_synced_ms_v1', String(lastSyncedAtMs));
-    } catch {
-      // Ignore
-    }
-  }, [lastSyncedAtMs]);
-
-  const unsynced24hStatus = checkUnsyncedOver24Hours(lastSyncedAtMs);
-
-  const toggleOfflineMode = useCallback(
-    (nextOffline: boolean) => {
-      setIsOfflineMode(nextOffline);
-      notify(
-        'info',
-        nextOffline
-          ? 'Đã chuyển sang chế độ NGOẠI TUYẾN (Offline). Các thao tác nhập học được xếp hàng đợi có mã duy nhất; chặn xét tuyển bổ sung & sửa dữ liệu đã khóa.'
-          : 'Đã nối lại kết nối MẠNG NỘI BỘ (Online). Bạn có thể bấm Đồng bộ hàng đợi ngoại tuyến.'
-      );
-    },
-    [notify]
-  );
-
-  // Đồng bộ toàn bộ hàng đợi ngoại tuyến (kiểm tra idempotency + xung đột PhienBan)
-  const syncOfflineQueue = useCallback(async () => {
-    if (!currentUser || !db) return;
-    if (isOfflineMode) {
-      notify('error', 'Đang ở chế độ Offline — vui lòng nối lại mạng trước khi đồng bộ.');
-      return;
-    }
-    const pendingOps = offlineQueue.filter((op) => op.status === 'PENDING');
-    if (pendingOps.length === 0) {
-      setLastSyncedAtMs(Date.now());
-      notify('info', 'Không có thao tác chờ đồng bộ. Đã cập nhật mốc thời gian đồng bộ mới nhất.');
-      return;
-    }
-
-    const nowStamp = buildSystemTimestamp(systemDate);
-    let workingNh = db.NHAPHOC;
-    let workingApplied = appliedOperationIds;
-    let workingLogs = db.NHATKY;
-    let workingHosos = db.HOSO;
-    let workingTheoDoi = db.THEODOI_HS;
-
-    let synced = 0;
-    let skipped = 0;
-    let conflicts = 0;
-    const statusById = new Map<
-      string,
-      { status: OfflineSyncOperation['status']; snapshot?: NHAPHOC; note?: string }
-    >();
-
-    // Đồng bộ theo thứ tự tạo cũ -> mới
-    for (const op of pendingOps.slice().reverse()) {
-      const res = applyOfflineOperationToServer(workingNh, workingApplied, op, nowStamp);
-      workingNh = res.nextNhapHocList;
-      workingApplied = res.nextAppliedOperationIds;
-
-      if (res.outcome === 'SYNCED' && res.updatedRecord) {
-        synced += 1;
-        statusById.set(op.operationId, { status: 'SYNCED', note: res.message });
-        workingLogs = await appendAuditAsync(
-          workingLogs,
+        workingDb = step.nextDb;
+      } else {
+        const nextLogs = await appendAuditAsync(
+          workingDb.NHATKY,
           currentUser.MaND,
           'UPDATE',
           'NHAPHOC',
-          op.maHS,
-          `v${op.baseVersion}`,
-          `[SYNC OFFLINE] ${res.message}`,
-          nowStamp
+          maHS,
+          JSON.stringify(existing ?? {}),
+          JSON.stringify(updatedNh),
+          tsMs
         );
-        const derived = deriveEnrollmentOutcome({
-          KetQuaHoSoGoc: op.payload.KetQuaHoSoGoc,
-          KetQuaThamTra: op.payload.KetQuaThamTra,
-          KetQuaPhucTra: op.payload.KetQuaPhucTra,
-          isNoShow: Boolean(op.payload.isNoShow),
-        });
-        const curHs = workingHosos.find((h) => h.MaHS === op.maHS);
-        if (curHs && curHs.TrangThai !== derived.hoSoStatus) {
-          const tRes = await chuyenTrangThai(
-            { ...db, HOSO: workingHosos, THEODOI_HS: workingTheoDoi, NHATKY: workingLogs },
-            op.maHS,
-            derived.hoSoStatus,
-            { MaND: currentUser.MaND, HoTen: currentUser.HoTen, MaNhom: currentUser.MaNhom },
-            `Đồng bộ ngoại tuyến (${op.operationId}): ${derived.reason}`,
-            { thoiGian: nowStamp }
-          );
-          if (tRes.ok) {
-            workingHosos = tRes.nextDb.HOSO;
-            workingTheoDoi = tRes.nextDb.THEODOI_HS;
-            workingLogs = tRes.nextDb.NHATKY;
-          }
-        }
-      } else if (res.outcome === 'DUPLICATE_SKIPPED') {
-        skipped += 1;
-        statusById.set(op.operationId, { status: 'DUPLICATE_SKIPPED', note: res.message });
-      } else {
-        conflicts += 1;
-        statusById.set(op.operationId, {
-          status: 'CONFLICT',
-          snapshot: res.serverSnapshot,
-          note: res.message,
-        });
+        workingDb = { ...workingDb, NHATKY: nextLogs };
       }
-    }
 
-    setDb({
-      ...db,
-      NHAPHOC: workingNh,
-      HOSO: workingHosos,
-      THEODOI_HS: workingTheoDoi,
-      NHATKY: workingLogs,
-    });
-    setAppliedOperationIds(workingApplied);
-    setOfflineQueue((prev) =>
-      prev.map((op) => {
-        const upd = statusById.get(op.operationId);
-        return upd
-          ? {
-              ...op,
-              status: upd.status,
-              conflictServerSnapshot: upd.snapshot ?? op.conflictServerSnapshot,
-              resolutionNote: upd.note ?? op.resolutionNote,
-            }
-          : op;
-      })
-    );
-    if (conflicts === 0) {
+      if (
+        derived.hoSoStatus === 'DA_NHAP_HOC' &&
+        !workingDb.BANGIAO.some((b) => b.MaHS === maHS)
+      ) {
+        const maBG = nextAutoIncrementId(workingDb.BANGIAO.map((b) => b.MaBG));
+        const maDVQL = DEFAULT_MA_DVQL_BY_NGANH[hoso.MaNganh] ?? 'HE1';
+        workingDb = {
+          ...workingDb,
+          BANGIAO: [
+            ...workingDb.BANGIAO,
+            {
+              MaBG: maBG,
+              MaHS: maHS,
+              MaDVQL: maDVQL,
+              NgayBG: systemDate,
+              NguoiBG: currentUser.MaND,
+            },
+          ],
+        };
+      }
+
+      setDb(workingDb);
       setLastSyncedAtMs(Date.now());
-    }
-    notify(
-      conflicts > 0 ? 'error' : 'success',
-      `Kết quả đồng bộ ngoại tuyến: ${synced} thành công · ${skipped} bỏ qua trùng (Idempotency) · ${conflicts} xung đột cần Trưởng bàn chọn.`
-    );
-  }, [appliedOperationIds, currentUser, db, isOfflineMode, notify, offlineQueue, systemDate]);
+      notify('success', `Đã cập nhật nhập học ${maHS} (v${nextVersion}) → ${derived.hoSoStatus}.`);
+      return { ok: true };
+    },
+    [accountExpiry, currentUser, db, isOfflineMode, notify, systemDate]
+  );
 
-  // Gửi lại đúng 1 thao tác cũ cùng operationId để chứng minh không sinh trùng
+  // ============================================================================
+  // OFFLINE SYNC QUEUE
+  // ============================================================================
+  const unsynced24hStatus = useMemo(
+    () => checkUnsyncedOver24Hours(lastSyncedAtMs),
+    [lastSyncedAtMs, offlineQueue.length]
+  );
+
+  const toggleOfflineMode = useCallback(() => {
+    setIsOfflineMode((prev) => {
+      const next = !prev;
+      notify(
+        'info',
+        next
+          ? 'Đã chuyển sang chế độ OFFLINE (chỉ lưu thao tác nhập học vào hàng đợi cục bộ).'
+          : 'Đã kết nối lại ONLINE — có thể đồng bộ hàng đợi ngay.'
+      );
+      return next;
+    });
+  }, [notify]);
+
+  const syncOfflineQueue = useCallback(async () => {
+    if (!db || !currentUser) return;
+    if (isOfflineMode) {
+      notify(
+        'error',
+        'Không thể đồng bộ khi đang ở chế độ OFFLINE. Hãy bật lại kết nối ONLINE.'
+      );
+      return;
+    }
+    const ts = buildSystemTimestamp(systemDate);
+    const tsMs = buildSystemTimestamp(systemDate, true);
+    let nhList = [...db.NHAPHOC];
+    let appliedIds = [...appliedOfflineOpIds];
+    let syncedCount = 0;
+    let conflictCount = 0;
+    let dupCount = 0;
+
+    const nextQueue: OfflineSyncOperation[] = offlineQueue.map((op) => {
+      if (op.status !== 'PENDING') return op;
+      const res = applyOfflineOperationToServer(nhList, appliedIds, op, ts);
+      nhList = res.nextNhapHocList;
+      appliedIds = res.nextAppliedOperationIds;
+      if (res.outcome === 'SYNCED') {
+        syncedCount += 1;
+        return { ...op, status: 'SYNCED' as const, resolutionNote: res.message };
+      }
+      if (res.outcome === 'DUPLICATE_SKIPPED') {
+        dupCount += 1;
+        return { ...op, status: 'DUPLICATE_SKIPPED' as const, resolutionNote: res.message };
+      }
+      conflictCount += 1;
+      return {
+        ...op,
+        status: 'CONFLICT' as const,
+        conflictServerSnapshot: res.serverSnapshot,
+        resolutionNote: res.message,
+      };
+    });
+
+    const nextLogs = await appendAuditAsync(
+      db.NHATKY,
+      currentUser.MaND,
+      'UPDATE',
+      'NHAPHOC',
+      'OFFLINE_SYNC',
+      '{}',
+      JSON.stringify({ syncedCount, conflictCount, dupCount }),
+      tsMs
+    );
+
+    setDb({ ...db, NHAPHOC: nhList, NHATKY: nextLogs });
+    setAppliedOfflineOpIds(appliedIds);
+    setOfflineQueue(nextQueue);
+    setLastSyncedAtMs(Date.now());
+    notify(
+      conflictCount > 0 ? 'info' : 'success',
+      `Đồng bộ hoàn tất: ${syncedCount} thành công, ${conflictCount} xung đột, ${dupCount} trùng mã bỏ qua.`
+    );
+  }, [appliedOfflineOpIds, currentUser, db, isOfflineMode, notify, offlineQueue, systemDate]);
+
   const resendOfflineOperation = useCallback(
-    (operationId: string) => {
+    async (operationId: string) => {
       if (!db) return;
       const target = offlineQueue.find((o) => o.operationId === operationId);
       if (!target) return;
       const res = applyOfflineOperationToServer(
         db.NHAPHOC,
-        appliedOperationIds,
+        appliedOfflineOpIds,
         target,
         buildSystemTimestamp(systemDate)
       );
-      if (res.outcome === 'DUPLICATE_SKIPPED') {
-        notify('info', `[CHỐNG TRÙNG IDEMPOTENCY] ${res.message}`);
-      } else {
-        notify('info', res.message);
-      }
+      notify('info', res.message);
     },
-    [appliedOperationIds, db, notify, offlineQueue, systemDate]
+    [appliedOfflineOpIds, db, notify, offlineQueue, systemDate]
   );
 
-  // Trưởng bàn chọn giải quyết xung đột giữa bản Máy chủ vs bản Máy ngoại tuyến
   const resolveOfflineConflict = useCallback(
     async (operationId: string, choice: 'KEEP_SERVER' | 'APPLY_OFFLINE') => {
-      if (!currentUser || !db) return;
-      const target = offlineQueue.find((o) => o.operationId === operationId);
-      if (!target) return;
-
-      const nowStamp = buildSystemTimestamp(systemDate);
+      if (!db || !currentUser) return;
+      const conflictOp = offlineQueue.find((o) => o.operationId === operationId);
+      if (!conflictOp) return;
+      const ts = buildSystemTimestamp(systemDate);
+      const tsMs = buildSystemTimestamp(systemDate, true);
       const res = resolveConflictSelection(
         db.NHAPHOC,
-        appliedOperationIds,
-        target,
+        appliedOfflineOpIds,
+        conflictOp,
         choice,
         currentUser.MaND,
-        nowStamp
+        ts
       );
       const nextLogs = await appendAuditAsync(
         db.NHATKY,
         currentUser.MaND,
         'UPDATE',
         'NHAPHOC',
-        target.maHS,
-        `CONFLICT ${target.operationId} (v${target.baseVersion})`,
-        res.summary,
-        nowStamp
+        conflictOp.maHS,
+        '{}',
+        JSON.stringify({ operationId, choice, summary: res.summary }),
+        tsMs
       );
       setDb({ ...db, NHAPHOC: res.nextNhapHocList, NHATKY: nextLogs });
-      setAppliedOperationIds(res.nextAppliedOperationIds);
+      setAppliedOfflineOpIds(res.nextAppliedOperationIds);
       setOfflineQueue((prev) =>
         prev.map((o) =>
           o.operationId === operationId
-            ? { ...o, status: 'RESOLVED', resolutionNote: res.summary }
+            ? {
+                ...o,
+                status: 'RESOLVED' as const,
+                resolutionNote: res.summary,
+              }
             : o
         )
       );
-      setLastSyncedAtMs(Date.now());
       notify('success', res.summary);
     },
-    [appliedOperationIds, currentUser, db, notify, offlineQueue, systemDate]
+    [appliedOfflineOpIds, currentUser, db, notify, offlineQueue, systemDate]
   );
 
-  // Giả lập nhanh xung đột 2 máy (v1 vs v2) ngay trên giao diện Nhập học để bảo vệ đồ án
   const simulateTwoDeviceConflict = useCallback(async () => {
-    if (!currentUser || !db) return;
-    const candidate =
-      db.NHAPHOC.find((n) => n.TrangThai === 'DaDenLamThuTuc' || n.TrangThai === 'ChoDen') ??
-      db.NHAPHOC[0];
-    if (!candidate) return;
-
-    const nowStamp = buildSystemTimestamp(systemDate);
-    const baseVer = candidate.PhienBan ?? 1;
-    const serverVer = baseVer + 1;
-
-    // Máy 1 cập nhật lên máy chủ trước -> nâng PhienBan = baseVer + 1
-    const serverUpdated: NHAPHOC = {
-      ...candidate,
-      NgayDen: candidate.NgayDen || systemDate,
-      KetQuaHoSoGoc: 'Dat',
-      KetQuaThamTra: 'Dat',
-      KetQuaPhucTra: 'ChuaKiemTra',
-      TrangThai: 'DaDenLamThuTuc',
-      PhienBan: serverVer,
-      MaThaoTacCuoi: generateUniqueOperationId('DEV1'),
-      NguoiSua: 'ND007',
-      NgaySua: nowStamp,
+    if (!db || !currentUser) return;
+    const sampleNh = db.NHAPHOC[0];
+    if (!sampleNh) {
+      notify('error', 'Chưa có bản ghi NHAPHOC để mô phỏng xung đột.');
+      return;
+    }
+    const ts = buildSystemTimestamp(systemDate);
+    const baseVer = parseRowVersionNumber(sampleNh.PhienBan);
+    const bumpedNh: NHAPHOC = {
+      ...sampleNh,
+      PhienBan: baseVer + 1,
+      KQDoiChieu: 'DAT',
+      NguoiSua: 5,
+      NgaySua: ts,
     };
-
-    const nextLogs = await appendAuditAsync(
-      db.NHATKY,
-      'ND007',
-      'UPDATE',
-      'NHAPHOC',
-      candidate.MaHS,
-      `v${baseVer}`,
-      `[MÁY 1] Ban Thẩm tra cập nhật ${candidate.MaHS} (ThamTra=Dat) lên phiên bản v${serverVer}`,
-      nowStamp
+    const conflictOp = createOfflineOperation({
+      maHS: sampleNh.MaHS,
+      baseVersion: baseVer,
+      payload: {
+        NgayDen: sampleNh.NgayDen ?? systemDate,
+        KQDoiChieu: 'THIEU',
+        LyDo: 'Bản máy ngoại tuyến #2 ghi nhận thiếu giấy báo gốc',
+      },
+      deviceLabel: 'Bàn tiếp nhận #2 (Offline)',
+      actorMaND: currentUser.MaND,
+      actorName: currentUser.HoTen,
+      createdAt: ts,
+    });
+    const syncedRes = applyOfflineOperationToServer(
+      db.NHAPHOC.map((n) => (n.MaHS === sampleNh.MaHS ? bumpedNh : n)),
+      appliedOfflineOpIds,
+      conflictOp,
+      ts
     );
-
     setDb({
       ...db,
-      NHAPHOC: db.NHAPHOC.map((n) => (n.MaHS === candidate.MaHS ? serverUpdated : n)),
-      NHATKY: nextLogs,
+      NHAPHOC: db.NHAPHOC.map((n) => (n.MaHS === sampleNh.MaHS ? bumpedNh : n)),
     });
-
-    // Máy 2 (ngoại tuyến) gửi bản sửa xuất phát từ v cũ (baseVer) -> phát sinh xung đột
-    const conflictOp: OfflineSyncOperation = {
-      ...createOfflineOperation({
-        maHS: candidate.MaHS,
-        baseVersion: baseVer,
-        payload: {
-          NgayDen: candidate.NgayDen || systemDate,
-          KetQuaHoSoGoc: 'Dat',
-          KetQuaThamTra: 'CanBoSung',
-          KetQuaPhucTra: 'Dat',
-          ghiChu: 'Máy 2 (Ban Khám phúc tra ngoại tuyến) đánh dấu Phúc tra Đạt & Thẩm tra Cần bổ sung',
-        },
-        deviceLabel: 'MAY_2_PHUC_TRA_OFFLINE',
-        actorMaND: 'ND006',
-        actorName: 'Trung tá BS Nguyễn Thị Hạnh',
-        createdAt: nowStamp,
-      }),
-      status: 'CONFLICT',
-      conflictServerSnapshot: serverUpdated,
-      resolutionNote: `Xung đột 2 máy trên ${candidate.MaHS}: Máy 2 gửi từ v${baseVer}, nhưng Máy 1 đã nâng máy chủ lên v${serverVer}.`,
-    };
-
-    setOfflineQueue((prev) => [conflictOp, ...prev]);
+    setOfflineQueue((prev) => [
+      {
+        ...conflictOp,
+        status: 'CONFLICT' as const,
+        conflictServerSnapshot: syncedRes.serverSnapshot ?? bumpedNh,
+        resolutionNote: syncedRes.message,
+      },
+      ...prev,
+    ]);
     notify(
-      'error',
-      `Đã phát sinh xung đột 2 máy trên ${candidate.MaHS} (Máy 2 từ v${baseVer} ≠ Máy chủ v${serverVer}). Trưởng bàn hãy chọn bản giữ lại!`
+      'info',
+      `Đã mô phỏng xung đột 2 máy trên ${sampleNh.MaHS} (v${baseVer} vs v${baseVer + 1}).`
     );
-  }, [currentUser, db, notify, systemDate]);
+  }, [appliedOfflineOpIds, currentUser, db, notify, systemDate]);
 
-  // Giả lập thiết bị chưa đồng bộ quá 24 giờ (26 giờ)
   const simulateUnsyncedOver24h = useCallback(() => {
-    setLastSyncedAtMs(Date.now() - 26 * 60 * 60 * 1000);
-    setIsOfflineMode(true);
-    notify(
-      'error',
-      'CẢNH BÁO NGOẠI TUYẾN: Thiết bị đã quá 26 giờ chưa đồng bộ dữ liệu (> ngưỡng 24 giờ)!'
-    );
+    setLastSyncedAtMs(Date.now() - 26 * 3600 * 1000);
+    notify('info', 'Đã mô phỏng trạng thái chưa đồng bộ quá 24 giờ.');
   }, [notify]);
 
-  // Quản trị người dùng (tạo mật khẩu PBKDF2 thật + HieuLucTu/HieuLucDen)
+  // ============================================================================
+  // USER MANAGEMENT (CN6.1)
+  // ============================================================================
   const addUser = useCallback(
     async (input: {
       TenDangNhap: string;
       HoTen: string;
-      MaNhom: MaNhomQuyen;
-      MaChungThu: string;
+      MaNhom: MaNhomId | MaNhomQuyen;
+      MaChungThu?: string;
       HieuLucTu?: string;
       HieuLucDen?: string;
+      Password?: string;
     }): Promise<boolean> => {
-      if (!currentUser || !db) return false;
-      const uname = input.TenDangNhap.trim();
-      if (!uname || !input.HoTen.trim()) return false;
-      if (db.NGUOIDUNG.some((u) => u.TenDangNhap.toLowerCase() === uname.toLowerCase())) {
+      if (!db || !currentUser || !guardPerm('CN6.1', 'C')) return false;
+      const uname = input.TenDangNhap.trim().toLowerCase();
+      if (!uname || !input.HoTen.trim()) {
+        notify('error', 'Vui lòng nhập Tên đăng nhập và Họ tên.');
+        return false;
+      }
+      if (db.NGUOIDUNG.some((u) => u.TenDangNhap.toLowerCase() === uname)) {
         notify('error', `Tên đăng nhập "${uname}" đã tồn tại.`);
         return false;
       }
-      const nextId = nextSequentialCode(
-        db.NGUOIDUNG.map((u) => u.MaND),
-        'ND',
-        3
+      const maND = nextAutoIncrementId(db.NGUOIDUNG.map((u) => u.MaND));
+      const maNhomId = toRoleId(input.MaNhom);
+      const hash = await hashPasswordPbkdf2(
+        input.Password || DEMO_DEFAULT_PASSWORD,
+        `ND${String(maND).padStart(3, '0')}`
       );
-      const passwordHash = await hashPasswordPbkdf2(DEMO_DEFAULT_PASSWORD);
       const newUser: NGUOIDUNG = {
-        MaND: nextId,
+        MaND: maND,
         TenDangNhap: uname,
-        MatKhauHash: passwordHash,
+        MatKhauHash: hash,
         HoTen: input.HoTen.trim(),
-        MaNhom: input.MaNhom,
-        MaChungThu:
-          input.MaChungThu.trim() ||
-          `PKI-BQP-2026-${String(db.NGUOIDUNG.length + 120).padStart(4, '0')}X`,
+        MaNhom: maNhomId,
+        MaChungThu: input.MaChungThu?.trim() || undefined,
         HieuLucTu: input.HieuLucTu || '2026-01-01',
         HieuLucDen: input.HieuLucDen || '2026-12-31',
         SoLanSai: 0,
         KhoaDen: null,
-        TrangThai: 'HoatDong',
+        TrangThai: 1,
       };
-      const tsNow = buildSystemTimestamp(systemDate);
       const nextLogs = await appendAuditAsync(
         db.NHATKY,
         currentUser.MaND,
         'INSERT',
         'NGUOIDUNG',
-        nextId,
-        '',
-        `Tạo tài khoản ${uname} (${input.HoTen.trim()}) — Nhóm quyền ${input.MaNhom}, mật khẩu PBKDF2`,
-        tsNow
+        String(maND),
+        '{}',
+        JSON.stringify({ TenDangNhap: uname, MaNhom: maNhomId }),
+        buildSystemTimestamp(systemDate, true)
       );
-      setDb({
-        ...db,
-        NGUOIDUNG: [...db.NGUOIDUNG, newUser],
-        NHATKY: nextLogs,
-      });
-      notify('success', `Đã tạo tài khoản ${uname} với mật khẩu PBKDF2 mặc định (${DEMO_DEFAULT_PASSWORD}).`);
+      setDb({ ...db, NGUOIDUNG: [...db.NGUOIDUNG, newUser], NHATKY: nextLogs });
+      notify('success', `Đã thêm tài khoản ${uname} (ND#${maND}).`);
       return true;
     },
-    [currentUser, db, notify, systemDate]
+    [currentUser, db, guardPerm, notify, systemDate]
   );
 
   const updateUserRoleOrStatus = useCallback(
     async (
-      maND: string,
+      maND: number,
       patch: {
-        MaNhom?: MaNhomQuyen;
+        MaNhom?: MaNhomId | MaNhomQuyen;
         TrangThai?: TrangThaiNguoiDung;
         HieuLucTu?: string;
         HieuLucDen?: string;
         resetLock?: boolean;
       }
-    ) => {
-      if (!currentUser || !db) return;
+    ): Promise<void> => {
+      if (!db || !currentUser || !guardPerm('CN6.1', 'U')) return;
+      if (maND === 0) return;
       const old = db.NGUOIDUNG.find((u) => u.MaND === maND);
       if (!old) return;
-      const tsNow = buildSystemTimestamp(systemDate);
+      const { resetLock, MaNhom, ...restPatch } = patch;
+      const normalizedPatch = {
+        ...restPatch,
+        ...(MaNhom !== undefined ? { MaNhom: toRoleId(MaNhom) } : {}),
+      };
+      const nextUsers = db.NGUOIDUNG.map((u) =>
+        u.MaND === maND
+          ? {
+              ...u,
+              ...normalizedPatch,
+              ...(resetLock ? { SoLanSai: 0, KhoaDen: null } : {}),
+            }
+          : u
+      );
       const nextLogs = await appendAuditAsync(
         db.NHATKY,
         currentUser.MaND,
         'UPDATE',
         'NGUOIDUNG',
-        maND,
-        JSON.stringify({ MaNhom: old.MaNhom, TrangThai: old.TrangThai, SoLanSai: old.SoLanSai }),
-        JSON.stringify(patch),
-        tsNow
+        String(maND),
+        JSON.stringify({
+          MaNhom: old.MaNhom,
+          TrangThai: old.TrangThai,
+          HieuLucDen: old.HieuLucDen,
+        }),
+        JSON.stringify(normalizedPatch),
+        buildSystemTimestamp(systemDate, true)
       );
-      setDb({
-        ...db,
-        NGUOIDUNG: db.NGUOIDUNG.map((u) =>
-          u.MaND === maND
-            ? {
-                ...u,
-                ...(patch.MaNhom ? { MaNhom: patch.MaNhom } : {}),
-                ...(patch.TrangThai ? { TrangThai: patch.TrangThai } : {}),
-                ...(patch.HieuLucTu ? { HieuLucTu: patch.HieuLucTu } : {}),
-                ...(patch.HieuLucDen ? { HieuLucDen: patch.HieuLucDen } : {}),
-                ...(patch.resetLock ? { SoLanSai: 0, KhoaDen: null } : {}),
-              }
-            : u
-        ),
-        NHATKY: nextLogs,
-      });
-      notify('success', `Đã cập nhật thông tin tài khoản ${maND}.`);
+      setDb({ ...db, NGUOIDUNG: nextUsers, NHATKY: nextLogs });
+      notify('success', `Đã cập nhật tài khoản ${old.TenDangNhap}.`);
     },
-    [currentUser, db, notify, systemDate]
+    [currentUser, db, guardPerm, notify, systemDate]
   );
 
   // ============================================================================
-  // PHÂN HỆ ISR (Thông tin – Giám sát – Xác minh) — Mọi thao tác ghi đều vào NHATKY
+  // ISR SECTION 5.10 — TÌNH BÁO (I), GIÁM SÁT (S), TRINH SÁT (R)
   // ============================================================================
-
-  const aggregateIsrTongHop = useCallback(
-    async (maDot: string): Promise<{ ok: true; count: number } | { ok: false; error: string }> => {
-      if (!currentUser || !db) return { ok: false, error: 'Chưa đăng nhập.' };
-      if (accountExpiry.expired) {
-        const msg = accountExpiry.reason ?? 'Quyền tài khoản đã hết hiệu lực.';
-        notify('error', msg);
-        return { ok: false, error: msg };
+  const addIsrTinBao = useCallback(
+    async (input: {
+      maNguon: number;
+      noiDung: string;
+      mucDo: 1 | 2 | 3;
+      maHS?: string;
+      maDV?: string;
+    }): Promise<boolean> => {
+      if (!db || !currentUser || !guardPerm('CN5.4', 'C')) return false;
+      if (!input.noiDung.trim()) {
+        notify('error', 'Vui lòng nhập nội dung tin báo.');
+        return false;
       }
-      const perms = getPermissions(currentUser.MaNhom);
-      if (!perms.canReadIsrTongHop) {
-        const msg = 'Nhóm quyền hiện tại không được phép tổng hợp / đọc bảng ISR_TONGHOP.';
-        notify('error', msg);
-        return { ok: false, error: msg };
-      }
-      const generated = aggregateIsrTongHopForDate(db, maDot, systemDate);
-      const remaining = db.ISR_TONGHOP.filter(
-        (r) => !(r.MaDot === maDot && r.NgayTH === systemDate)
-      );
-      const nextRows = [...remaining, ...generated];
-      const nowStamp = buildSystemTimestamp(systemDate);
+      const ts = buildSystemTimestamp(systemDate);
+      const tsMs = buildSystemTimestamp(systemDate, true);
+      const newTin = await createEncryptedTinBaoAsync({
+        existingTinBao: db.TINBAO,
+        maNguon: input.maNguon,
+        plainContent: input.noiDung.trim(),
+        mucDo: input.mucDo,
+        nguoiTiepNhan: currentUser.MaND,
+        thoiDiem: ts,
+        maHS: input.maHS,
+        maDV: input.maDV,
+      });
       const nextLogs = await appendAuditAsync(
         db.NHATKY,
         currentUser.MaND,
         'INSERT',
-        'ISR_TONGHOP',
-        `${maDot}-${systemDate}`,
-        `SoDongCu=${db.ISR_TONGHOP.length - remaining.length}`,
-        `Tổng hợp ISR_TONGHOP ngày hệ thống ${systemDate} đợt ${maDot}: ${generated.length} nhóm đơn vị/ngành/vùng/giới tính`,
-        nowStamp
+        'TINBAO',
+        String(newTin.MaTin),
+        '{}',
+        JSON.stringify({
+          MaTin: newTin.MaTin,
+          MaNguon: newTin.MaNguon,
+          MucDo: newTin.MucDo,
+          MaHS: newTin.MaHS,
+          MaDV: newTin.MaDV,
+        }),
+        tsMs
+      );
+      setDb({ ...db, TINBAO: [newTin, ...db.TINBAO], NHATKY: nextLogs });
+      notify('success', `Đã tiếp nhận tin báo TB#${newTin.MaTin} (mã hóa AES-256-GCM).`);
+      return true;
+    },
+    [currentUser, db, guardPerm, notify, systemDate]
+  );
+
+  const runIntelligenceRules = useCallback(
+    async (): Promise<{
+      addedCount: number;
+      flaggedCount: number;
+      proposedReconCount: number;
+    }> => {
+      if (!db || !currentUser || !guardPerm('CN5.4', 'Run')) {
+        return { addedCount: 0, flaggedCount: 0, proposedReconCount: 0 };
+      }
+      const res = evaluateIntelligenceRules(db, systemDate);
+      const tsMs = buildSystemTimestamp(systemDate, true);
+      const allDauHieu = [...res.newDauHieu, ...db.DAUHIEU_NGHIVAN];
+      const updatedHoso = db.HOSO.map((h) =>
+        res.updatedHosoRiskMap[h.MaHS] !== undefined
+          ? { ...h, DiemRuiRo: res.updatedHosoRiskMap[h.MaHS] }
+          : h
+      );
+      const nextLogs = await appendAuditAsync(
+        db.NHATKY,
+        currentUser.MaND,
+        'INSERT',
+        'DAUHIEU_NGHIVAN',
+        `RULES_${systemDate}`,
+        '{}',
+        JSON.stringify({
+          addedDauHieu: res.newDauHieu.length,
+          proposedRecon: res.reconProposedMaHS.length,
+          note: 'KHÔNG đổi HOSO.TrangThai',
+        }),
+        tsMs
       );
       setDb({
         ...db,
-        ISR_TONGHOP: nextRows,
+        DAUHIEU_NGHIVAN: allDauHieu,
+        HOSO: updatedHoso,
         NHATKY: nextLogs,
       });
       notify(
         'success',
-        `Đã tổng hợp ${generated.length} dòng ISR_TONGHOP theo ngày hệ thống ${systemDate} và ghi NHATKY.`
+        `Đã chạy ${res.evaluatedRulesCount} quy tắc dấu hiệu (I01–I06): +${res.newDauHieu.length} dấu hiệu mới, ${res.reconProposedMaHS.length} hồ sơ đạt ngưỡng đề nghị trinh sát (≥ 0.60).`
       );
-      return { ok: true, count: generated.length };
+      return {
+        addedCount: res.newDauHieu.length,
+        flaggedCount: allDauHieu.length,
+        proposedReconCount: res.reconProposedMaHS.length,
+      };
     },
-    [accountExpiry, currentUser, db, notify, systemDate]
+    [currentUser, db, guardPerm, notify, systemDate]
   );
 
   const updateIsrQuyTac = useCallback(
     async (
       maQT: string,
-      patch: { Nguong?: number; BatTat?: boolean }
+      patch: { HieuLuc?: 0 | 1; TrongSo?: number }
     ): Promise<boolean> => {
-      if (!currentUser || !db) return false;
-      if (accountExpiry.expired) {
-        notify('error', accountExpiry.reason ?? 'Quyền tài khoản đã hết hiệu lực.');
+      if (!db || !currentUser) return false;
+      if (patch.TrongSo !== undefined && !canApproveIsrRuleWeight(currentUser.MaNhom)) {
+        notify('error', 'Chỉ Lãnh đạo HĐTS mới có quyền điều chỉnh trọng số quy tắc dấu hiệu.');
         return false;
       }
-      const perms = getPermissions(currentUser.MaNhom);
-      if (!perms.canManageIsrCanhBao) {
-        notify('error', 'Nhóm quyền hiện tại không được phép sửa quy tắc giám sát ISR_QUYTAC.');
-        return false;
-      }
-      const old = db.ISR_QUYTAC.find((q) => q.MaQT === maQT);
+      if (!guardPerm('CN5.4', 'U')) return false;
+      const old = db.QUYTAC_DAUHIEU.find((q) => q.MaQT === maQT);
       if (!old) return false;
-      const nextNguong =
-        patch.Nguong !== undefined && Number.isFinite(patch.Nguong) ? patch.Nguong : old.Nguong;
-      const nextBatTat = patch.BatTat !== undefined ? patch.BatTat : old.BatTat;
-      const nowStamp = buildSystemTimestamp(systemDate);
+      const safeTrongSo =
+        patch.TrongSo !== undefined
+          ? Math.max(0.05, Math.min(0.95, Number(patch.TrongSo)))
+          : old.TrongSo;
+      const nextRules = db.QUYTAC_DAUHIEU.map((q) =>
+        q.MaQT === maQT
+          ? {
+              ...q,
+              ...(patch.HieuLuc !== undefined ? { HieuLuc: patch.HieuLuc } : {}),
+              TrongSo: safeTrongSo,
+            }
+          : q
+      );
       const nextLogs = await appendAuditAsync(
         db.NHATKY,
         currentUser.MaND,
         'UPDATE',
-        'ISR_QUYTAC',
+        'QUYTAC_DAUHIEU',
         maQT,
-        `Nguong=${old.Nguong}; BatTat=${old.BatTat}`,
-        `Nguong=${nextNguong}; BatTat=${nextBatTat}`,
-        nowStamp
+        JSON.stringify({ HieuLuc: old.HieuLuc, TrongSo: old.TrongSo }),
+        JSON.stringify({ ...patch, TrongSo: safeTrongSo }),
+        buildSystemTimestamp(systemDate, true)
       );
-      setDb({
-        ...db,
-        ISR_QUYTAC: db.ISR_QUYTAC.map((q) =>
-          q.MaQT === maQT ? { ...q, Nguong: nextNguong, BatTat: nextBatTat } : q
-        ),
-        NHATKY: nextLogs,
-      });
-      notify('success', `Đã cập nhật quy tắc ${maQT} (Ngưỡng=${nextNguong}, ${nextBatTat ? 'Bật' : 'Tắt'}) và ghi NHATKY.`);
+      setDb({ ...db, QUYTAC_DAUHIEU: nextRules, NHATKY: nextLogs });
+      notify('success', `Đã cập nhật quy tắc ${maQT} (trọng số ${safeTrongSo.toFixed(2)}).`);
       return true;
     },
-    [accountExpiry, currentUser, db, notify, systemDate]
+    [currentUser, db, guardPerm, notify, systemDate]
   );
 
-  const scanIsrAlerts = useCallback(
+  const createWeeklyBanTinTb = useCallback(
     async (
-      maDot: string
-    ): Promise<
-      | { ok: true; newCount: number; skippedDuplicates: number; scannedRulesCount: number }
-      | { ok: false; error: string }
-    > => {
-      if (!currentUser || !db) return { ok: false, error: 'Chưa đăng nhập.' };
-      if (accountExpiry.expired) {
-        const msg = accountExpiry.reason ?? 'Quyền tài khoản đã hết hiệu lực.';
-        notify('error', msg);
-        return { ok: false, error: msg };
+      maDot: string,
+      options?: { kyBaoCao?: string; doMat?: BANTIN_TB['DoMat']; customText?: string }
+    ): Promise<{ ok: boolean; error?: string; record?: BANTIN_TB }> => {
+      if (!db || !currentUser || !guardPerm('CN5.4', 'C')) {
+        return { ok: false, error: 'Không có quyền lập bản tin tình báo.' };
       }
-      const perms = getPermissions(currentUser.MaNhom);
-      if (!perms.canManageIsrCanhBao) {
-        const msg = 'Nhóm quyền hiện tại không được phép quét cảnh báo ISR_CANHBAO.';
-        notify('error', msg);
-        return { ok: false, error: msg };
+      const kyBaoCao = options?.kyBaoCao?.trim() || `Tuần ${systemDate}`;
+      const summary = buildWeeklyBulletinSummary(db, maDot, kyBaoCao);
+      const noiDung = options?.customText?.trim()
+        ? `${summary} Ghi chú: ${options.customText.trim()}`
+        : summary;
+      const created = createBanTinTb({
+        existingBanTin: db.BANTIN_TB,
+        maDot,
+        kyBaoCao,
+        ngayLap: systemDate,
+        noiDungTomTat: noiDung,
+        doMat: options?.doMat ?? 'MAT',
+        nguoiLap: currentUser.MaND,
+      });
+      if (!created.ok) {
+        notify('error', created.error);
+        return created;
       }
-      const scanRes = await scanIsrCanhBaoAsync(db, maDot, systemDate, runtimeAlerts);
-      const nowStamp = buildSystemTimestamp(systemDate);
+      const record = created.record;
+      const tsMs = buildSystemTimestamp(systemDate, true);
       const nextLogs = await appendAuditAsync(
         db.NHATKY,
         currentUser.MaND,
         'INSERT',
-        'ISR_CANHBAO',
-        `SCAN-${systemDate}`,
-        `SoCanhBaoCu=${db.ISR_CANHBAO.length}`,
-        `Quét ${scanRes.scannedRulesCount} quy tắc ISR ngày ${systemDate}: sinh mới ${scanRes.newAlerts.length} cảnh báo, bỏ qua ${scanRes.skippedDuplicates} cảnh báo trùng (MaQT, DoiTuong)`,
-        nowStamp
+        'BANTIN_TB',
+        String(record.MaBT),
+        '{}',
+        JSON.stringify({
+          MaBT: record.MaBT,
+          KyBaoCao: record.KyBaoCao,
+          DoMat: record.DoMat,
+          NguoiLap: record.NguoiLap,
+        }),
+        tsMs
       );
-      setDb({
-        ...db,
-        ISR_CANHBAO: [...scanRes.newAlerts, ...db.ISR_CANHBAO],
-        NHATKY: nextLogs,
-      });
-      notify(
-        scanRes.newAlerts.length > 0 ? 'info' : 'success',
-        `Quét xong ${scanRes.scannedRulesCount} quy tắc: phát sinh ${scanRes.newAlerts.length} cảnh báo mới, bỏ qua ${scanRes.skippedDuplicates} cảnh báo đã có.`
-      );
-      return {
-        ok: true,
-        newCount: scanRes.newAlerts.length,
-        skippedDuplicates: scanRes.skippedDuplicates,
-        scannedRulesCount: scanRes.scannedRulesCount,
-      };
+      setDb({ ...db, BANTIN_TB: [record, ...db.BANTIN_TB], NHATKY: nextLogs });
+      notify('success', `Đã tạo Bản tin tình báo mật BT#${record.MaBT} (${record.KyBaoCao}).`);
+      return { ok: true, record };
     },
-    [accountExpiry, currentUser, db, notify, runtimeAlerts, systemDate]
+    [currentUser, db, guardPerm, notify, systemDate]
   );
 
-  const updateIsrCanhBaoStatus = useCallback(
-    async (
-      maCB: string,
-      nextStatus: 'DANG_XU_LY' | 'DA_XU_LY'
-    ): Promise<boolean> => {
-      if (!currentUser || !db) return false;
-      if (accountExpiry.expired) {
-        notify('error', accountExpiry.reason ?? 'Quyền tài khoản đã hết hiệu lực.');
-        return false;
+  const approveBanTinTbAction = useCallback(
+    async (maBT: number): Promise<{ ok: boolean; error?: string }> => {
+      if (!db || !currentUser) return { ok: false, error: 'Chưa đăng nhập.' };
+      if (!canAssignIsrTask(currentUser.MaNhom)) {
+        const err = 'Chỉ Lãnh đạo HĐTS có thẩm quyền duyệt Bản tin tình báo (BANTIN_TB).';
+        notify('error', err);
+        return { ok: false, error: err };
       }
-      const perms = getPermissions(currentUser.MaNhom);
-      if (!perms.canManageIsrCanhBao) {
-        notify('error', 'Nhóm quyền hiện tại không có quyền xử lý cảnh báo ISR_CANHBAO.');
-        return false;
+      const target = db.BANTIN_TB.find((b) => b.MaBT === maBT);
+      if (!target) return { ok: false, error: `Không tìm thấy bản tin BT#${maBT}.` };
+      const res = approveBanTinTb(target, currentUser.MaND);
+      if (!res.ok) {
+        notify('error', res.error);
+        return res;
       }
-      const old = db.ISR_CANHBAO.find((c) => c.MaCB === maCB);
-      if (!old) return false;
-      const nowStamp = buildSystemTimestamp(systemDate);
-      const handlerLabel = `${currentUser.MaND} - ${currentUser.HoTen}`;
+      const tsMs = buildSystemTimestamp(systemDate, true);
       const nextLogs = await appendAuditAsync(
         db.NHATKY,
         currentUser.MaND,
         'UPDATE',
-        'ISR_CANHBAO',
-        maCB,
-        `TrangThaiXuLy=${old.TrangThaiXuLy}`,
-        `TrangThaiXuLy=${nextStatus}; NguoiXuLy=${handlerLabel}; NgayXuLy=${systemDate}`,
-        nowStamp
+        'BANTIN_TB',
+        String(maBT),
+        JSON.stringify({ NguoiDuyet: target.NguoiDuyet ?? null }),
+        JSON.stringify({ NguoiDuyet: currentUser.MaND }),
+        tsMs
       );
       setDb({
         ...db,
-        ISR_CANHBAO: db.ISR_CANHBAO.map((c) =>
-          c.MaCB === maCB
-            ? {
-                ...c,
-                TrangThaiXuLy: nextStatus,
-                NguoiXuLy: handlerLabel,
-                NgayXuLy: systemDate,
-              }
-            : c
-        ),
+        BANTIN_TB: db.BANTIN_TB.map((b) => (b.MaBT === maBT ? res.updated : b)),
+        NHATKY: nextLogs,
+      });
+      notify('success', `Đã phê duyệt Bản tin mật BT#${maBT}.`);
+      return { ok: true };
+    },
+    [currentUser, db, notify, systemDate]
+  );
+
+  const assignReconTask = useCallback(
+    async (input: {
+      loaiNV: NHIEMVU_TS['LoaiNV'];
+      maHS?: string;
+      mucTieu: string;
+      nguoiThucHien: number;
+      hanHoanThanh: string;
+      ghiChu?: string;
+    }): Promise<{ ok: boolean; error?: string }> => {
+      if (!db || !currentUser) return { ok: false, error: 'Chưa đăng nhập.' };
+      if (!canAssignIsrTask(currentUser.MaNhom)) {
+        const err = 'Chỉ Lãnh đạo HĐTS mới có quyền giao nhiệm vụ trinh sát (NHIEMVU_TS).';
+        notify('error', err);
+        return { ok: false, error: err };
+      }
+      const res = await assignReconTaskAsync(db, {
+        loaiNV: input.loaiNV,
+        maHS: input.loaiNV === 'HO_SO' ? input.maHS : null,
+        mucTieuKyThuat: input.loaiNV === 'KY_THUAT' ? input.mucTieu : null,
+        noiDungYeuCau: input.ghiChu?.trim() || input.mucTieu,
+        nguoiGiao: { MaND: currentUser.MaND, MaNhom: currentUser.MaNhom },
+        nguoiThucHien: input.nguoiThucHien,
+        hanHoanThanh: input.hanHoanThanh,
+        systemDate,
+      });
+      if (!res.ok) {
+        notify('error', res.error);
+        return res;
+      }
+      const tsMs = buildSystemTimestamp(systemDate, true);
+      const nextLogs = await appendAuditAsync(
+        db.NHATKY,
+        currentUser.MaND,
+        'INSERT',
+        'NHIEMVU_TS',
+        String(res.nhiemVu.MaNVTS),
+        '{}',
+        JSON.stringify(res.nhiemVu),
+        tsMs
+      );
+      const nextHosos = res.updatedHoso
+        ? db.HOSO.map((h) => (h.MaHS === res.updatedHoso!.MaHS ? res.updatedHoso! : h))
+        : db.HOSO;
+      const updatedDhSet = new Set(res.updatedDauHieuIds);
+      const nextDauHieu =
+        updatedDhSet.size > 0
+          ? db.DAUHIEU_NGHIVAN.map((d) =>
+              updatedDhSet.has(d.MaDH) ? { ...d, TrangThai: 'DA_GIAO_TRINH_SAT' as const } : d
+            )
+          : db.DAUHIEU_NGHIVAN;
+      setDb({
+        ...db,
+        NHIEMVU_TS: [res.nhiemVu, ...db.NHIEMVU_TS],
+        HOSO: nextHosos,
+        DAUHIEU_NGHIVAN: nextDauHieu,
         NHATKY: nextLogs,
       });
       notify(
         'success',
-        `Đã chuyển cảnh báo ${maCB} sang "${nextStatus === 'DANG_XU_LY' ? 'Đang xử lý' : 'Đã xử lý'}" (${handlerLabel}).`
+        `Đã giao nhiệm vụ trinh sát NV#${res.nhiemVu.MaNVTS} (${res.nhiemVu.LoaiNV})${res.nhiemVu.MaHS ? ` — gắn DangXacMinh=1 trên ${res.nhiemVu.MaHS}` : ''}.`
       );
-      return true;
+      return { ok: true };
     },
-    [accountExpiry, currentUser, db, notify, systemDate]
+    [currentUser, db, notify, systemDate]
   );
 
-  const verifyIsrApplication = useCallback(
-    async (
-      maHS: string,
-      options: RunIsrVerificationOptions = {}
-    ): Promise<RunIsrVerificationResult | RunIsrVerificationError> => {
-      if (!currentUser || !db) return { ok: false, error: 'Chưa đăng nhập.' };
-      if (accountExpiry.expired) {
-        const msg = accountExpiry.reason ?? 'Quyền tài khoản đã hết hiệu lực.';
-        notify('error', msg);
-        return { ok: false, error: msg };
+  const recordReconResult = useCallback(
+    async (input: {
+      maNVTS: number;
+      phuongPhap: KETQUA_TS['PhuongPhap'];
+      ketLuan: KETQUA_TS['KetLuan'];
+      chiTietPlain: string;
+      tepMinhChung?: string;
+    }): Promise<{ ok: boolean; error?: string }> => {
+      if (!db || !currentUser) {
+        return { ok: false, error: 'Chưa đăng nhập.' };
       }
-      const perms = getPermissions(currentUser.MaNhom);
-      if (!perms.canVerifyIsrHoSo) {
-        const msg = 'Nhóm quyền hiện tại không có quyền xác minh hồ sơ (ISR_XACMINH).';
-        notify('error', msg);
-        return { ok: false, error: msg };
+      const task = db.NHIEMVU_TS.find((t) => t.MaNVTS === input.maNVTS);
+      const isTechTaskAdmin =
+        toRoleCode(currentUser.MaNhom) === 'QUAN_TRI' && task?.LoaiNV === 'KY_THUAT';
+      if (!isTechTaskAdmin && !guardPerm('CN5.6', 'C')) {
+        return { ok: false, error: 'Không có quyền ghi kết quả trinh sát.' };
       }
-      const nowStamp = buildSystemTimestamp(systemDate);
-      const result = await runIsrVerificationAsync(db, maHS, currentUser, systemDate, options);
-      if (!result.ok) {
-        const rejectedLogs = await appendAuditAsync(
-          db.NHATKY,
-          currentUser.MaND,
-          'INSERT',
-          'ISR_XACMINH',
-          maHS,
-          '',
-          `TỪ CHỐI XÁC MINH: ${result.error}`,
-          nowStamp
-        );
-        setDb({ ...db, NHATKY: rejectedLogs });
-        notify('error', result.error);
-        return result;
+      const res = await recordReconResultAsync(db, {
+        maNVTS: input.maNVTS,
+        actor: { MaND: currentUser.MaND, HoTen: currentUser.HoTen },
+        ngayThucHien: systemDate,
+        phuongPhap: input.phuongPhap,
+        ketLuan: input.ketLuan,
+        chiTietPlain: input.chiTietPlain,
+        tepMinhChung: input.tepMinhChung,
+      });
+      if (!res.ok) {
+        notify('error', res.error);
+        return res;
       }
-
-      const nghiVanTypes = result.checks
-        .filter((c) => c.ketQua === 'NghiVan')
-        .map((c) => c.loaiXM);
+      const tsMs = buildSystemTimestamp(systemDate, true);
       const nextLogs = await appendAuditAsync(
         db.NHATKY,
         currentUser.MaND,
         'INSERT',
-        'ISR_XACMINH',
-        maHS,
-        '',
-        `Xác minh ${maHS} (6 tiêu chí) bởi ${currentUser.MaND} (${currentUser.HoTen}): KetQua=${result.overallKetQua}${nghiVanTypes.length > 0 ? ` [Nghi vấn: ${nghiVanTypes.join(', ')} — Gắn cờ, giữ nguyên HOSO.TrangThai]` : ''}`,
-        nowStamp
+        'KETQUA_TS',
+        String(res.ketQua.MaKQ),
+        '{}',
+        JSON.stringify({
+          MaKQ: res.ketQua.MaKQ,
+          MaNVTS: res.ketQua.MaNVTS,
+          KetLuan: res.ketQua.KetLuan,
+          MaBam: res.ketQua.MaBam,
+          createdChangeRequest: res.createdChangeRequest?.MaYC ?? null,
+        }),
+        tsMs
       );
-      // TUYỆT ĐỐI KHÔNG tự đổi HOSO.TrangThai — chỉ ghi thêm vào ISR_XACMINH và NHATKY
+      const nextHosos = res.updatedHoso
+        ? db.HOSO.map((h) => (h.MaHS === res.updatedHoso!.MaHS ? res.updatedHoso! : h))
+        : db.HOSO;
       setDb({
         ...db,
-        ISR_XACMINH: [...db.ISR_XACMINH, ...result.records],
+        KETQUA_TS: [res.ketQua, ...db.KETQUA_TS],
+        NHIEMVU_TS: db.NHIEMVU_TS.map((t) =>
+          t.MaNVTS === res.updatedTask.MaNVTS ? res.updatedTask : t
+        ),
+        HOSO: nextHosos,
+        DAUHIEU_NGHIVAN: res.updatedDauHieu,
+        YEUCAU_THAYDOI: res.createdChangeRequest
+          ? [res.createdChangeRequest, ...db.YEUCAU_THAYDOI]
+          : db.YEUCAU_THAYDOI,
+        NHATKY: nextLogs,
+      });
+      if (res.ketQua.KetLuan === 'XAC_NHAN') {
+        notify(
+          'info',
+          `Đã ghi nhận kết luận XAC_NHAN (KQ#${res.ketQua.MaKQ}) và tự động lập phiếu YEUCAU_THAYDOI 2 người (YC#${res.createdChangeRequest?.MaYC ?? ''}). KHÔNG tự đổi HOSO.TrangThai.`
+        );
+      } else if (res.ketQua.KetLuan === 'LOAI_TRU') {
+        notify(
+          'success',
+          `Đã ghi nhận kết luận LOAI_TRU (KQ#${res.ketQua.MaKQ}): tự động gỡ cờ DangXacMinh=0 và đóng dấu hiệu liên quan.`
+        );
+      } else {
+        notify('info', `Đã ghi nhận kết quả trinh sát KQ#${res.ketQua.MaKQ} (CHUA_RO).`);
+      }
+      return { ok: true };
+    },
+    [currentUser, db, guardPerm, notify, systemDate]
+  );
+
+  const scanIsrAlerts = useCallback(
+    async (maDot: string): Promise<{ addedCanhBao: number; addedDauHieu: number }> => {
+      if (!db || !currentUser || !guardPerm('CN5.5', 'Run')) {
+        return { addedCanhBao: 0, addedDauHieu: 0 };
+      }
+      const res = await scanSurveillanceCanhBaoAsync(db, maDot, systemDate, runtimeAlerts);
+      const tsMs = buildSystemTimestamp(systemDate, true);
+      const nextLogs = await appendAuditAsync(
+        db.NHATKY,
+        currentUser.MaND,
+        'INSERT',
+        'CANHBAO',
+        `${maDot}|SCAN`,
+        '{}',
+        JSON.stringify({
+          newCanhBao: res.newCanhBao.length,
+          skippedDuplicates: res.skippedDuplicates,
+        }),
+        tsMs
+      );
+      setDb({
+        ...db,
+        CANHBAO: [...res.newCanhBao, ...db.CANHBAO],
         NHATKY: nextLogs,
       });
       notify(
-        result.flaggedNghiVan ? 'info' : 'success',
-        result.flaggedNghiVan
-          ? `Xác minh ${maHS}: Phát hiện ${nghiVanTypes.length} dấu hiệu Nghi vấn — Đã gắn cờ kiểm tra, KHÔNG tự đổi trạng thái hồ sơ.`
-          : `Xác minh ${maHS}: Không phát hiện dấu hiệu nghi vấn (đã ghi 6 bản ghi ISR_XACMINH và NHATKY).`
+        'success',
+        `Quét giám sát hoàn tất: +${res.newCanhBao.length} cảnh báo mới (${res.skippedDuplicates} trùng đã bỏ qua).`
       );
-      return result;
+      return { addedCanhBao: res.newCanhBao.length, addedDauHieu: 0 };
     },
-    [accountExpiry, currentUser, db, notify, systemDate]
+    [currentUser, db, guardPerm, notify, runtimeAlerts, systemDate]
+  );
+
+  const updateIsrCanhBaoStatus = useCallback(
+    async (maCB: number, nextStatus: CANHBAO['TrangThaiXuLy']): Promise<boolean> => {
+      if (!db || !currentUser || !guardPerm('CN5.5', 'U')) return false;
+      const old = db.CANHBAO.find((c) => c.MaCB === maCB);
+      if (!old) return false;
+      const ts = buildSystemTimestamp(systemDate);
+      const tsMs = buildSystemTimestamp(systemDate, true);
+      const nextList = db.CANHBAO.map((c) =>
+        c.MaCB === maCB
+          ? {
+              ...c,
+              TrangThaiXuLy: nextStatus,
+              NguoiXuLy: currentUser.MaND,
+              NgayXuLy: ts,
+            }
+          : c
+      );
+      const nextLogs = await appendAuditAsync(
+        db.NHATKY,
+        currentUser.MaND,
+        'UPDATE',
+        'CANHBAO',
+        String(maCB),
+        JSON.stringify({ TrangThaiXuLy: old.TrangThaiXuLy }),
+        JSON.stringify({ TrangThaiXuLy: nextStatus, NguoiXuLy: currentUser.MaND }),
+        tsMs
+      );
+      setDb({ ...db, CANHBAO: nextList, NHATKY: nextLogs });
+      notify('success', `Cảnh báo CB#${maCB} → ${nextStatus}.`);
+      return true;
+    },
+    [currentUser, db, guardPerm, notify, systemDate]
+  );
+
+  // Quick verification modal (from HoSo / NhapHoc detail drawer)
+  const verifyIsrApplication = useCallback(
+    async (
+      maHS: string,
+      options?: { cccdInput?: string; simulatedFaceScore?: number | null }
+    ) => {
+      if (!db || !currentUser) {
+        return { ok: false as const, error: 'Chưa đăng nhập.' };
+      }
+      const hs = db.HOSO.find((h) => h.MaHS === maHS);
+      if (!hs) {
+        return { ok: false as const, error: `Không tìm thấy hồ sơ ${maHS}.` };
+      }
+      const checks = await runQuickProfileAuditChecksAsync(db, maHS, options);
+      const suspiciousCount = checks.filter((c) => c.passed === false).length;
+      const tsMs = buildSystemTimestamp(systemDate, true);
+      const nextLogs = await appendAuditAsync(
+        db.NHATKY,
+        currentUser.MaND,
+        'VIEW',
+        'HOSO',
+        maHS,
+        '{}',
+        JSON.stringify({
+          action: 'QUICK_AUDIT',
+          suspiciousCount,
+          diemRuiRo: hs.DiemRuiRo ?? 0,
+        }),
+        tsMs
+      );
+      setDb({ ...db, NHATKY: nextLogs });
+      return {
+        ok: true as const,
+        checks,
+        suspiciousCount,
+        diemRuiRo: hs.DiemRuiRo ?? 0,
+        ketLuan: (suspiciousCount > 0 ? 'XAC_NHAN' : 'LOAI_TRU') as KETQUA_TS['KetLuan'],
+      };
+    },
+    [currentUser, db, systemDate]
+  );
+
+  const clearHosoDangXacMinh = useCallback(
+    async (maHS: string, lyDo: string): Promise<boolean> => {
+      if (!db || !currentUser) return false;
+      const roleCode = toRoleCode(currentUser.MaNhom);
+      if (roleCode !== 'LANH_DAO_HDTS' && roleCode !== 'BAN_THAM_TRA') {
+        notify(
+          'error',
+          'Chỉ Lãnh đạo HĐTS hoặc Ban Thẩm tra mới được gỡ cờ DangXacMinh sau khi xác minh.'
+        );
+        return false;
+      }
+      const hs = db.HOSO.find((h) => h.MaHS === maHS);
+      if (!hs || hs.DangXacMinh !== 1) return false;
+      const tsMs = buildSystemTimestamp(systemDate, true);
+      const updatedHs: HOSO = { ...hs, DangXacMinh: 0, DiemRuiRo: 0 };
+      updatedHs.MaKiemTra = await computeFnBamHoSoAsync(updatedHs);
+      const nextHoso = db.HOSO.map((h) => (h.MaHS === maHS ? updatedHs : h));
+      const nextDauHieu = db.DAUHIEU_NGHIVAN.map((dh) =>
+        dh.MaHS === maHS && dh.TrangThai !== 'LOAI_TRU'
+          ? { ...dh, TrangThai: 'LOAI_TRU' as const }
+          : dh
+      );
+      const nextLogs = await appendAuditAsync(
+        db.NHATKY,
+        currentUser.MaND,
+        'UPDATE',
+        'HOSO',
+        maHS,
+        JSON.stringify({ DangXacMinh: 1, DiemRuiRo: hs.DiemRuiRo }),
+        JSON.stringify({ DangXacMinh: 0, DiemRuiRo: 0, lyDo }),
+        tsMs
+      );
+      setDb({ ...db, HOSO: nextHoso, DAUHIEU_NGHIVAN: nextDauHieu, NHATKY: nextLogs });
+      notify('success', `Đã gỡ cờ DangXacMinh trên hồ sơ ${maHS}.`);
+      return true;
+    },
+    [currentUser, db, notify, systemDate]
+  );
+
+  const getCandidateVungForTs = useCallback(
+    (maTinh: string) => (db ? getCandidateVung(db.TINH, maTinh) : 'MB'),
+    [db]
   );
 
   return {
     db,
     isInitializing,
+    schemaResetNotice,
+    dismissSchemaResetNotice,
+    lockedMilestones,
+    maskedCccdMap,
+    getCandidateVungForTs,
     systemDate,
     setSystemDate,
     cutoffPlans,
@@ -4087,7 +4504,7 @@ export function useAdmissionStore() {
     sessionRemainingSeconds,
     accountExpiry,
     runtimeAlerts,
-    isAuditTamperedDemo,
+    isAuditTamperedDemo: cleanLogsBackup !== null,
     currentUser,
     lockState,
     toast,
@@ -4100,6 +4517,22 @@ export function useAdmissionStore() {
     restoreSeedData,
     exportBackupJson,
     importBackupJson,
+    // Optional SQL Server bridge
+    dataSourceMode,
+    setDataSourceMode,
+    sqlBridgeUrl,
+    setSqlBridgeUrl,
+    sqlBridgeHealth,
+    sqlBridgeAuditVerify,
+    sqlBridgeBusy,
+    sqlBridgeMessage,
+    testSqlBridge,
+    pushToSqlServer,
+    pullFromSqlServer,
+    verifyNhatKyOnSqlServer,
+    // Audit VIEW
+    logAuditView,
+    // Catalog
     addNganh,
     addDotTS,
     updateDotStatus,
@@ -4114,6 +4547,7 @@ export function useAdmissionStore() {
     upsertKhuVucUT,
     upsertKeHoachMoc,
     updateThamSo,
+    // Intake & lifecycle
     receiveSingleApplication,
     receiveBatchApplications,
     updateApplicationStatus,
@@ -4126,6 +4560,7 @@ export function useAdmissionStore() {
     restoreCleanAuditLog,
     simulateOffHoursLogin,
     applyRetentionPolicy,
+    // Admission
     saveCutoffPlanSlot,
     approveCutoffPlan,
     applyScoreWishlistImport,
@@ -4137,6 +4572,7 @@ export function useAdmissionStore() {
     approveSupplementalCallStep,
     updateHeTieuDoan,
     updateNhapHoc,
+    // Offline sync
     isOfflineMode,
     offlineQueue,
     unsynced24hStatus,
@@ -4147,12 +4583,20 @@ export function useAdmissionStore() {
     resolveOfflineConflict,
     simulateTwoDeviceConflict,
     simulateUnsyncedOver24h,
+    // Users
     addUser,
     updateUserRoleOrStatus,
-    aggregateIsrTongHop,
+    // ISR 5.10
+    addIsrTinBao,
+    runIntelligenceRules,
     updateIsrQuyTac,
+    createWeeklyBanTinTb,
+    approveBanTinTbAction,
+    assignReconTask,
+    recordReconResult,
     scanIsrAlerts,
     updateIsrCanhBaoStatus,
     verifyIsrApplication,
+    clearHosoDangXacMinh,
   };
 }

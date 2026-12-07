@@ -261,7 +261,7 @@ export function PublicLookupPortal({
                       </span>
                     </div>
                     <div className="text-[13px] text-[#4B5563] mt-1 font-mono">
-                      CCCD: {result.CCCD_Masked} · {result.NamSinh} · {LABELS_GIOITINH[result.GioiTinh]} · {LABELS_VUNG[result.MaVung]}
+                      Năm sinh: {result.NamSinh} · {LABELS_GIOITINH[result.GioiTinh]} · {LABELS_VUNG[result.MaVung]}
                     </div>
                   </div>
 
@@ -288,7 +288,7 @@ export function PublicLookupPortal({
                   <div className="text-right">
                     <dt className="text-[#4B5563]">Tổ hợp / Điểm xét tuyển</dt>
                     <dd className="font-mono font-bold text-[#1F3D2B] mt-0.5 tabular-nums">
-                      {result.ToHop} · {formatScore(result.DiemXetTuyen)}
+                      {result.MaToHop} · {formatScore(result.DiemXetTuyen)}
                     </dd>
                   </div>
                   <div>
